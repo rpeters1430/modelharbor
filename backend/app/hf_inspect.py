@@ -295,7 +295,7 @@ def recommend_primary(data: dict) -> dict:
         if best and not data.get("specified_path"):
             primary = data["primary_file"] = best
         recommended["comfyui"] = primary["path"]
-    for runtime in ("llamacpp", "ollama", "lemonade", "lmstudio"):
+    for runtime in ("llamacpp", "llamaserver", "ollama", "lemonade", "lmstudio"):
         pick = recommended_gguf(files, runtime)
         if pick:
             recommended[runtime] = pick["path"]
@@ -306,7 +306,7 @@ def recommend_primary(data: dict) -> dict:
     # A language model is never a ComfyUI download: its primary file is the llama.cpp (else Ollama) pick.
     if data.get("model_type") == "LLM":
         recommended.pop("comfyui", None)
-        path = None if data.get("specified_path") else recommended.get("llamacpp") or recommended.get("ollama")
+        path = None if data.get("specified_path") else recommended.get("llamacpp") or recommended.get("ollama") or recommended.get("llamaserver")
         if path:
             data["primary_file"] = next(f for f in files if f["path"] == path)
     data["recommended"] = recommended

@@ -3,6 +3,7 @@
 Advice only, from the file's name, size and Civitai's format metadata. Sizes are compared with the weights alone;
 ComfyUI also needs room for text encoders, the VAE and activations, hence the headroom."""
 import re
+from . import gguf_select
 
 GB = 1024**3
 HEADROOM = 2 * GB
@@ -112,10 +113,18 @@ def rate_llm(name, size, hw, runtime="Lemonade", context=None, kv_per_token=None
     if ram and needed <= vram + ram * 0.75:
         return {"level": "ok", "note": f"Bigger than the {_gb(vram)} of VRAM{detail}: part runs from system RAM, slower",
                 "needed_bytes": int(needed)}
+    if vram and not ram:
+        return {"level": "bad", "note": f"Bigger than the {_gb(vram)} of VRAM{detail}, and the {runtime} PC's system RAM is unknown",
+                "needed_bytes": int(needed)}
     return {"level": "bad", "note": f"Too big for the {runtime} PC{detail}", "needed_bytes": int(needed)}
 
 # Unquantized GGUFs: twice the size of Q8_0 for no quality anyone can see, so a quant that fits wins.
 FULL_PRECISION_GGUF = re.compile(r"(?<![a-z0-9])(bf16|f16|fp16|f32|fp32)(?![a-z0-9])", re.I)
+
+
+def _whole_size(f):
+    """A file's size, or that of the whole split model when it is the first part of one."""
+    return (f.get("llamaserver") or {}).get("size_bytes") or f.get("size_bytes") or 0
 
 
 def _pick(rated, fit_field):
@@ -127,8 +136,8 @@ def _pick(rated, fit_field):
     good = [f for f in rated if f[fit_field]["level"] == "good"]
     if good:
         return max(good, key=lambda f: (not (f["name"].lower().endswith(".gguf") and FULL_PRECISION_GGUF.search(f["name"])),
-                                        f.get("size_bytes") or 0))
-    return min(rated, key=lambda f: f.get("size_bytes") or 0)
+                                        _whole_size(f)))
+    return min(rated, key=_whole_size)
 
 
 def mark_best(files, key, fit_field="fit", best_field="best"):
@@ -197,7 +206,7 @@ IQUANT = re.compile(r"(?<![a-z0-9])(iq[1-4]_(?:xxs|xs|s|m|nl)|tq[12]_0)(?![a-z0-
 UNSLOTH_DYNAMIC = re.compile(r"(?<![a-z0-9])ud[-_]", re.I)
 STANDARD_QUANT = re.compile(r"(?<![a-z0-9])(q[2-6]_k(?:_[sml])?|q[458]_[01])(?![a-z0-9])", re.I)
 MOE = re.compile(r"(?<![a-z0-9])(a\d+(?:\.\d+)?b|moe|mixtral|gpt-oss|\d+x\d+b)(?![a-z0-9])", re.I)
-RUNTIME_LABELS = {"llamacpp": "llama.cpp", "ollama": "Ollama", "lemonade": "Lemonade", "lmstudio": "LM Studio", "unsloth": "Unsloth"}
+RUNTIME_LABELS = {"llamacpp": "llama.cpp", "ollama": "Ollama", "lemonade": "Lemonade", "lmstudio": "LM Studio", "unsloth": "Unsloth", "llamaserver": "llama-server"}
 
 
 def importable_gguf(name):
@@ -251,9 +260,11 @@ def recommended_gguf(files, runtime):
     for f in files:
         names[f["name"].lower()] = names.get(f["name"].lower(), 0) + 1
     candidates = [f for f in files if importable_gguf(f["path"]) and names[f["name"].lower()] == 1]
+    if runtime == "llamaserver":  # it downloads by quant, and fetches split models whole
+        candidates = [f for f in files if f.get("llamaserver")]
     if not candidates:
         return None
-    if runtime != "llamacpp":  # leave llama.cpp-tuned files (I-quants, Unsloth Dynamic) to llama.cpp when possible
+    if runtime not in ("llamacpp", "llamaserver"):  # leave llama.cpp-tuned files (I-quants, Unsloth Dynamic) to llama.cpp when possible
         suited = [f for f in candidates if (f.get("optimized_for") or {}).get("runtime") != "llamacpp"]
         if suited and (pick := recommended_gguf_among(suited, runtime)):
             return pick
@@ -271,7 +282,7 @@ def recommended_gguf_among(candidates, runtime):
             f.pop("_fit", None)
         return pick
     return next((f for f in candidates if re.search(r"q4_k_m", f["name"], re.I)), None) or \
-        min(candidates, key=lambda f: f.get("size_bytes") or 0)
+        min(candidates, key=_whole_size)
 
 
 def annotate_listing(listing, hw, llm_hw=None, lmstudio_hw=None, runtime_hw=None, context=None, kv_per_token=None,
@@ -300,17 +311,20 @@ def annotate_listing(listing, hw, llm_hw=None, lmstudio_hw=None, runtime_hw=None
             f["lmstudio_fit"] = rate_llm(f["name"], f.get("size_bytes"), lmstudio_hw, "LM Studio", **llm)
         mark_best(listing["files"], lambda f: variant_key(f["path"]), "lmstudio_fit", "lmstudio_best")
     ggufs = [f for f in listing["files"] if f["name"].lower().endswith(".gguf")]
+    gguf_select.annotate(ggufs)
     for runtime, runtime_pc in (runtime_hw or {}).items():
         if not runtime_pc:
             continue
         label = RUNTIME_LABELS.get(runtime, runtime)
         for f in ggufs:
+            # llama-server fetches all parts of a split model, so its first part stands for the whole.
+            size = (f.get("llamaserver") or {}).get("size_bytes") if runtime == "llamaserver" else f.get("size_bytes")
             f.setdefault("runtimes", {})[runtime] = {
-                "fit": rate_llm(f["name"], f.get("size_bytes"), runtime_pc, label, **llm),
-                "recommendation": recommend_file(f["name"], f.get("size_bytes"), runtime_pc, runtime=label, **llm)}
+                "fit": rate_llm(f["name"], size, runtime_pc, label, **llm),
+                "recommendation": recommend_file(f["name"], size, runtime_pc, runtime=label, **llm)}
         groups = {}
         for f in ggufs:
-            if importable_gguf(f["path"]):
+            if f.get("llamaserver") if runtime == "llamaserver" else importable_gguf(f["path"]):
                 groups.setdefault(variant_key(f["path"]), []).append(f)
         for group in groups.values():
             for f in group:

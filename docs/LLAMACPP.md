@@ -60,6 +60,42 @@ When **Save into** is an LLM server, each GGUF file shows which server it suits 
 
 When Ollama is the destination and a file is optimized for llama.cpp, the hint suggests saving it into llama.cpp instead, and Ollama's recommended file skips llama.cpp-tuned quants when another one fits. This is advice from the file name, size and the PC's GPU, not a benchmark.
 
+## Connect to a llama-server in router mode
+
+The setup above needs llama-server's models folder on the agent's PC. If llama-server runs somewhere else, or you want it to manage its own downloads, connect to its API instead. Start llama-server **without** a model (no `-m` or `-hf`), which is router mode; its model-management API is needed (`POST` and `DELETE /models`), so use a recent build. If it runs on another PC, start it with `--host 0.0.0.0` and an `--api-key`:
+
+```bash
+llama-server --host 0.0.0.0 --port 8080 --api-key <key>
+```
+
+In the agent's `agent.json`:
+
+```json
+"llamaserver_enabled": true,
+"llamaserver_url": "http://192.168.1.50:8080",
+"llamaserver_vram_gb": 24,
+"llamaserver_ram_gb": 64
+```
+
+- `llamaserver_url` is the server's address as seen from the agent's PC. A trailing `/v1` is ignored.
+- Put the API key in `LLAMASERVER_API_KEY` in the agent's environment (on Linux, `~/.config/ModelHarbor/agent.env`), never in `agent.json`. Without it, `LLAMACPP_API_KEY` is used. The key is sent unencrypted over plain `http://`, so use that only on a network you trust.
+- `llamaserver_vram_gb` and `llamaserver_ram_gb` say what the server's PC has, and override what was detected. GPU memory is detected when the server is on the agent's own PC, or when it runs with `--models-memory-margin` and has measured at least one model. llama-server never reports its PC's RAM, so without `llamaserver_ram_gb` a remote server's files are only rated against GPU memory. `llamaserver_gpu` optionally names the GPU.
+
+Restart the agent's background task. Both setups can be used together; models already listed from the folder of the same server are not listed twice.
+
+| Action | What happens |
+| --- | --- |
+| **View** | Every model the router offers is listed under `<PC>:llamaserver`, with its status and whether it comes from the download cache, the models folder or a preset. A model's exact size is known once ModelHarbor downloaded it or it has been loaded. Until then, a server running with `--models-memory-margin` gives an estimate, shown with a `~`: the measured memory of the weights, without a vision model's `mmproj`. It can be below or above the file's size, most noticeably for very small models. If the server can't be reached, its models are hidden until it is back, and the Devices tab says why. |
+| **Download** | In Browse, choose **llama-server (router downloads GGUF)** under "Save into". The agent asks the server to download `owner/repo:QUANT` into its cache and follows its progress. Split models are fetched whole, and llama-server also fetches a vision model's `mmproj`. The model is listed without a restart. |
+| **Load / Unload** | As below, on the server. |
+| **Delete** | Removes the model from the server's download cache; a loaded model is stopped first. Models from a folder or preset can't be deleted through llama-server. The cache can be shared with other apps on that PC. |
+
+llama-server picks the file itself from the quant, so a file is offered only when its quant names exactly one model in the repository. llama-server does its own download checks; ModelHarbor does not verify the SHA-256. A gated repository needs `HF_TOKEN` in **llama-server's** environment, not the agent's.
+
+## Best models for llama.cpp
+
+In Browse, choose **Best for llama.cpp** as the site, then Chat, Coding or Vision. It lists trending models published by llama.cpp's maintainers (`ggml-org`), Unsloth, bartowski and LM Studio Community, each with the largest quant that fits the PC at the chosen context length. Models that fit in VRAM come first, then those that need system RAM. They download into llama-server when it is connected, otherwise into the models folder. This is an estimate from file size, quant and the GGUF header, not a benchmark. **Other sizes and details** opens the whole repository.
+
 ## Load and unload a model
 
 Open a llama.cpp model on the dashboard. The **llama.cpp** section shows its status in llama-server's router (loaded, not loaded, sleeping, or failed to load) and a **Load in llama.cpp** or **Unload from llama.cpp** button. The PC's agent passes the request to llama-server (`POST /models/load` or `/models/unload`), and the status updates after its rescan. Loading uses the settings llama-server was started with, such as its context size. If the agent couldn't reach llama-server on its last sync, the section says so instead of offering the buttons. A read-only viewer token sees the status but no buttons.

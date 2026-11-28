@@ -26,7 +26,11 @@ MAX_VERSIONS = 8
 # Hugging Face listing filters. "lora" alone is mostly LLM adapters, so LoRAs are paired with a pipeline tag.
 HF_KINDS = {"": {"pipeline_tag": "text-to-image"}, "lora": {"pipeline_tag": "text-to-image", "filter": "lora"},
             "image-to-image": {"pipeline_tag": "image-to-image"}, "text-to-video": {"pipeline_tag": "text-to-video"},
-            "image-to-video": {"pipeline_tag": "image-to-video"}, "video-lora": {"pipeline_tag": "image-to-video", "filter": "lora"}}
+            "image-to-video": {"pipeline_tag": "image-to-video"},
+            # Language models llama.cpp can run: the language-model pipelines, GGUF repositories only.
+            "llm": {"pipeline_tag": "text-generation", "filter": "gguf"},
+            "llm-vision": {"pipeline_tag": "image-text-to-text", "filter": "gguf"},
+            "video-lora": {"pipeline_tag": "image-to-video", "filter": "lora"}}
 # Hugging Face does not provide a universal Civitai-style baseModel field.
 # Prefer explicit tags/model-card metadata and mark ambiguous repositories unknown.
 HF_BASE_FAMILIES = {
@@ -130,7 +134,7 @@ def list_modelscope_files(repo, get=fetch):
     files.sort(key=lambda x: x["path"].casefold())
     return {"repository": repo, "url": "https://modelscope.cn/models/" + repo + "/files", "files": files}
 
-def search_huggingface(query, kind, sort, get=fetch, base=""):
+def search_huggingface(query, kind, sort, get=fetch, base="", author=""):
     """List Hugging Face repositories; an empty query lists the top ones for the kind and sort."""
     query = (query or "").strip()
     if len(query) > 120:
@@ -140,6 +144,8 @@ def search_huggingface(query, kind, sort, get=fetch, base=""):
     params = {**HF_KINDS[kind], "sort": HF_SORTS[sort], "direction": "-1", "limit": 100 if base else 30}
     if query:
         params["search"] = query
+    if author:
+        params["author"] = author
     body = get("https://huggingface.co/api/models?" + urlencode(params))
     items = []
     for m in json.loads(body) if body else []:
@@ -157,7 +163,7 @@ def search_huggingface(query, kind, sort, get=fetch, base=""):
         items.append({"provider": "huggingface", "id": repo, "url": "https://huggingface.co/" + repo,
                       "downloads": m.get("downloads"), "likes": m.get("likes"), "created_at": m.get("createdAt"),
                       "updated_at": m.get("lastModified"), "pipeline_tag": pipeline,
-                      "tags": tags[:24], "gated": gated, "base_family": family,
+                      "tags": tags[:24] + [t for t in tags[24:] if t.startswith("base_model:quantized:")], "gated": gated, "base_family": family,
                       "base_label": HF_BASE_LABELS.get(family, "Unknown / unverified"),
                       "folder": "loras" if lora else "checkpoints"})
     return {"items": items[:30], "base_filter": base,
