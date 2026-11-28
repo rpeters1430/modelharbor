@@ -14,6 +14,7 @@ import lemonade_scan
 import lmstudio_scan
 import unsloth_scan
 import llamacpp_scan
+import llamaserver_scan
 from hash_worker import process_one
 from hash_cache import fill_hashes
 from hardware import detect as detect_hardware
@@ -158,12 +159,34 @@ def run_once(cfg, token, dry_run=False, reporter=None, lock=None):
             except (requests.RequestException, ValueError) as exc:
                 unsloth_info = {"status": "unavailable", "error": "Could not connect to Unsloth; check URL and API key"}
                 LOG.warning("Unsloth unavailable; preserving previous inventory: %s", type(exc).__name__)
+        # A llama-server in router mode, on this PC or another, reached only through its API.
+        llamaserver = None
+        llamaserver_info = {"status": "disabled"}
+        if cfg.get("llamaserver_enabled", False):
+            llamaserver_url = cfg.get("llamaserver_url", llamaserver_scan.DEFAULT_URL)
+            folder_url = cfg.get("llamacpp_url", llamacpp_scan.DEFAULT_URL) if llama_dir else ""
+            try:
+                # Files already listed from this server's own models folder are not listed twice.
+                skip = [llamacpp_scan.model_id(m["path"]) for m in llamacpp or []
+                        ] if folder_url.rstrip("/") == llamaserver_url.rstrip("/") else []
+                llamaserver, vram = llamaserver_scan.collect(session, llamaserver_url, device + ":llamaserver", skip)
+                llamaserver_info = {**lmstudio_scan.endpoint_info(llamaserver_url), "status": "connected"}
+                if vram:
+                    llamaserver_info["vram_bytes"] = vram
+                if llamaserver_info.pop("local", False):
+                    llamaserver_info.update(detect_hardware() or {})
+                llamaserver_info.update(llamaserver_hardware(cfg))
+            except (requests.RequestException, ValueError) as exc:
+                # A plain ValueError carries a readable reason; requests' errors are socket details.
+                reason = str(exc) if type(exc) is ValueError else "Could not connect; check llamaserver_url"
+                llamaserver_info = {"status": "unavailable", "error": reason[:250]}
+                LOG.warning("llama-server unavailable; preserving previous inventory: %s", reason)
         LOG.info("Found %d ComfyUI models, %s Ollama models, %s Lemonade models and %s LM Studio models", len(comfy),
                  len(ollama) if ollama is not None else "unavailable", len(lemonade) if lemonade is not None else "unavailable",
                  len(lmstudio) if lmstudio is not None else "disabled or unavailable")
         if llama_dir:
             LOG.info("Found %s llama.cpp models", len(llamacpp) if llamacpp is not None else "unavailable")
-        llms = (ollama or []) + (lemonade or []) + (lmstudio or []) + (unsloth or []) + (llamacpp or [])
+        llms = (ollama or []) + (lemonade or []) + (lmstudio or []) + (unsloth or []) + (llamacpp or []) + (llamaserver or [])
         if dry_run:
             for m in (comfy + llms)[:25]:
                 print(m["kind"], m["name"])
@@ -176,8 +199,9 @@ def run_once(cfg, token, dry_run=False, reporter=None, lock=None):
         else:
             LOG.warning("No ComfyUI roots discovered; set comfyui_models_dirs in config")
         # A runtime switched off in config is gone from this PC: clear its old inventory.
-        for runtime, found in (("ollama", ollama), ("lemonade", lemonade), ("lmstudio", lmstudio), ("unsloth", unsloth)):
-            if found is not None or not cfg.get(runtime + "_enabled", runtime not in ("lmstudio", "unsloth")):
+        for runtime, found in (("ollama", ollama), ("lemonade", lemonade), ("lmstudio", lmstudio), ("unsloth", unsloth),
+                               ("llamaserver", llamaserver)):
+            if found is not None or not cfg.get(runtime + "_enabled", runtime not in ("lmstudio", "unsloth", "llamaserver")):
                 post_inventory(session, server, token, device + ":" + runtime, found or [])
         if llamacpp is not None:  # an empty list also clears it when llama.cpp is not configured
             post_inventory(session, server, token, device + ":llamacpp", llamacpp)
@@ -192,6 +216,8 @@ def run_once(cfg, token, dry_run=False, reporter=None, lock=None):
                   "lmstudio": lmstudio_info,
                   "unsloth_count": len(unsloth) if unsloth is not None else None,
                   "unsloth": unsloth_info,
+                  "llamaserver_count": len(llamaserver) if llamaserver is not None else None,
+                  "llamaserver": llamaserver_info,
                   "llamacpp_count": len(llamacpp) if llama_dir and llamacpp is not None else None,
                   "ollama": lmstudio_scan.endpoint_info(cfg.get("ollama_url", "http://127.0.0.1:11434")),
                   "hardware": detect_hardware()}, timeout=20)
@@ -199,8 +225,21 @@ def run_once(cfg, token, dry_run=False, reporter=None, lock=None):
         reporter.update("idle", done=len(comfy), total=len(comfy), message=f"Synced {len(comfy)} ComfyUI files"
                         + "".join(f", {len(found)} {label} models" for label, found in
                                   (("Ollama", ollama), ("Lemonade", lemonade), ("LM Studio", lmstudio),
-                                   ("Unsloth", unsloth),
+                                   ("Unsloth", unsloth), ("llama-server", llamaserver),
                                    ("llama.cpp", llamacpp if llama_dir else None)) if found is not None))
+
+
+def llamaserver_hardware(cfg):
+    """The llama-server PC's hardware from the config: its API never reports RAM, and GPU memory only with
+    --models-memory-margin. Overrides detected values."""
+    found = {}
+    for key, field in (("llamaserver_vram_gb", "vram_bytes"), ("llamaserver_ram_gb", "ram_bytes")):
+        value = cfg.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            found[field] = int(value * 1024**3)
+    if isinstance(cfg.get("llamaserver_gpu"), str) and cfg["llamaserver_gpu"].strip():
+        found["gpu"] = cfg["llamaserver_gpu"].strip()[:120]
+    return found
 
 
 def _lane(name, interval, steps, stop):
@@ -240,7 +279,8 @@ def worker_lanes(cfg, token):
         control.append(("Delete", lambda s: download_worker.process_delete(
             s, server, token, agent, roots, cfg.get("llamacpp_models_dir"),
             cfg.get("llamacpp_restart_command", llamacpp_scan.DEFAULT_RESTART),
-            cfg.get("unsloth_url", "http://127.0.0.1:8888"), cfg.get("unsloth_enabled", False))))
+            cfg.get("unsloth_url", "http://127.0.0.1:8888"), cfg.get("unsloth_enabled", False),
+            cfg.get("llamaserver_url", llamaserver_scan.DEFAULT_URL), cfg.get("llamaserver_enabled", False))))
     if cfg.get("downloads_enabled", True):
         control.append(("Cleanup", lambda s: download_worker.process_cleanup(s, server, token, agent, roots)))
     lanes = {"scan": [("Scan request", scan_request)],
@@ -254,7 +294,8 @@ def worker_lanes(cfg, token):
             cfg.get("lmstudio_url", "http://127.0.0.1:1234"), cfg.get("llamacpp_models_dir"),
             cfg.get("llamacpp_restart_command", llamacpp_scan.DEFAULT_RESTART),
             cfg.get("llamacpp_url", llamacpp_scan.DEFAULT_URL), cfg.get("unsloth_url", "http://127.0.0.1:8888"),
-            cfg.get("unsloth_enabled", False)))]
+            cfg.get("unsloth_enabled", False), cfg.get("llamaserver_url", llamaserver_scan.DEFAULT_URL),
+            cfg.get("llamaserver_enabled", False)))]
     if cfg.get("converts_enabled", True):
         lanes["converts"] = [("Conversion", lambda s: convert_worker.process_convert(s, server, token, agent, roots, cfg))]
     return lanes

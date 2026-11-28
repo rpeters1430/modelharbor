@@ -232,9 +232,10 @@ $("repo-filter").addEventListener("input",displayRepoFiles);
 // LLM server models have no hash; they are linked by name and size instead.
 const isLlmServer=m=>m.kind.startsWith("lemonade/")||m.kind.startsWith("lmstudio/")||m.kind.startsWith("unsloth/");
 const isUnmatched=m=>(!!m.sha256||isLlmServer(m))&&!m.source&&!m.hard_link&&!m.kind.startsWith("ollama/")&&!m.match_ignored;
-function modelRow(m){const b=text("button","", "model");b.type="button";b.append(text("span","◈","glyph"));const info=text("span","","model-text");info.append(text("div",m.name,"model-name"),text("div",m.kind+" · "+m.device+" · "+fmt(m.size_bytes)+(m.possible_duplicate?(m.duplicate_verified?" · Duplicate":" · Possible duplicate"):"")+(m.hard_link?(isLlmServer(m)?" · Alias":" · Hard link"):"")+(m.source?" · ✓ "+providerName(m.source.provider):"")+(m.update?" · ⬆ Update":"")+(isUnmatched(m)?" · Unmatched":"")+(m.match_ignored?" · Local only":""),"model-sub"));b.append(info,text("span","›","chevron"));b.addEventListener("click",()=>details(m));return b;}
+const modelSize=m=>(m.runtime_meta?.size_estimated?"~":"")+fmt(m.size_bytes);
+function modelRow(m){const b=text("button","", "model");b.type="button";b.append(text("span","◈","glyph"));const info=text("span","","model-text");info.append(text("div",m.name,"model-name"),text("div",m.kind+" · "+m.device+" · "+modelSize(m)+(m.possible_duplicate?(m.duplicate_verified?" · Duplicate":" · Possible duplicate"):"")+(m.hard_link?(isLlmServer(m)?" · Alias":" · Hard link"):"")+(m.source?" · ✓ "+providerName(m.source.provider):"")+(m.update?" · ⬆ Update":"")+(isUnmatched(m)?" · Unmatched":"")+(m.match_ignored?" · Local only":""),"model-sub"));b.append(info,text("span","›","chevron"));b.addEventListener("click",()=>details(m));return b;}
 function fill(target,items,empty){target.replaceChildren();if(!items.length)target.append(text("p",empty,"muted"));else items.forEach(m=>target.append(modelRow(m)));}
-const providerName=p=>({civitai:"Civitai",huggingface:"Hugging Face",modelscope:"ModelScope",ollama:"Ollama",lemonade:"Lemonade",lmstudio:"LM Studio",llamacpp:"llama.cpp",unsloth:"Unsloth"})[p]||p;
+const providerName=p=>({civitai:"Civitai",huggingface:"Hugging Face",modelscope:"ModelScope",ollama:"Ollama",lemonade:"Lemonade",lmstudio:"LM Studio",llamacpp:"llama.cpp",llamaserver:"llama-server",unsloth:"Unsloth"})[p]||p;
 function linkRow(dl,label,caption,url){const a=document.createElement("a");a.href=url;a.target="_blank";a.rel="noopener noreferrer";a.textContent=caption;const dd=document.createElement("dd");dd.append(a);dl.append(text("dt",label),dd);}
 function downloadStatus(j){
  if(!j)return "Saved next to the current file. Once its SHA-256 matches the published file, the old version is deleted.";
@@ -249,6 +250,25 @@ function downloadStatus(j){
   return saved+"The old version is still there.";
  }
  return "Download failed: "+(j.error||"unknown error");
+}
+function renderLlamaServerDelete(m,box){
+ const meta=m.runtime_meta||{};
+ if(!meta.can_remove){box.append(text("p","llama-server only deletes models it downloaded into its cache. Remove this one from the server's "+(meta.source==="preset"?"preset file":"models folder")+" instead.","muted"));return;}
+ if(readOnly)return;
+ const b=text("button","Delete from llama-server…","repo-action danger"),status=text("p","","muted");b.type="button";box.append(b,status);
+ b.addEventListener("click",async()=>{
+  const inUse=["loaded","loading","sleeping"].includes(meta.status);
+  if(!confirm("Permanently delete "+m.name+" from llama-server's cache?"+(inUse?"\n\nIt is loaded: llama-server stops it first, which ends any request using it.":"")+(meta.status==="downloading"?"\n\nIts download is cancelled.":"")+"\n\nThe cache can be shared with other apps that use Hugging Face models on that PC. This cannot be undone."))return;
+  b.disabled=true;
+  try{
+   let job=await apiRequest("/api/models/delete","POST",{device:m.device,path:m.path});
+   while(job.state==="queued"||job.state==="running"){
+    status.textContent=job.state==="queued"?"Waiting for the PC's agent (up to 20 seconds)…":"llama-server is deleting the model…";
+    await new Promise(r=>setTimeout(r,3000));job=await apiRequest("/api/deletes/"+encodeURIComponent(job.id));}
+   if(job.state==="failed"){status.textContent="Not deleted: "+job.error;b.disabled=false;return;}
+   $("detail-dialog").close();await refresh();showNotice("Deleted "+m.name+" from llama-server");
+  }catch(err){status.textContent=err.message;b.disabled=false;}
+ });
 }
 function renderDelete(m){
  const box=$("delete-box");box.replaceChildren();
@@ -265,6 +285,7 @@ function renderDelete(m){
    }catch(err){status.textContent=err.message;b.disabled=false;}
   });return;
  }
+ if(m.kind.startsWith("llamaserver/")){renderLlamaServerDelete(m,box);return;}
  if(!/:(comfyui|llamacpp)$/.test(m.device)||!m.sha256)return;
  const pc=m.device.replace(/:(comfyui|llamacpp)$/,""),links=m.file_id?models.filter(x=>x.device===m.device&&x.file_id===m.file_id):[m];
  const b=text("button","Delete from "+pc+"…","repo-action danger");b.type="button";const status=text("p","","muted");box.append(b,status);
@@ -459,24 +480,24 @@ async function queueLmStudioAction(model,action,instanceId,contextLength,status)
  }catch(err){status.textContent=err.message;}
 }
 // llama-server router mode: load or unload a GGUF from its models folder through the PC's agent.
-const LLAMACPP_STATUS={loaded:"Loaded",loading:"Loading…",unloaded:"Not loaded",sleeping:"Sleeping (unloads when idle)",failed:"Failed to load: check llama-server's log",downloading:"Downloading",incomplete:"Incomplete"};
+const LLAMACPP_STATUS={loaded:"Loaded",loading:"Loading…",unloaded:"Not loaded",sleeping:"Sleeping (unloads when idle)",failed:"Failed to load: check llama-server's log",downloading:"Downloading",incomplete:"Download incomplete: download it again to resume",downloaded:"Downloaded"};
 function renderLlamaCpp(m){
- const box=$("runtime-box"),meta=m.runtime_meta||{},state=meta.status||"unknown";
- box.append(text("h3","llama.cpp","section-title"));
- box.append(text("p",state==="unknown"?"The PC's agent couldn't reach llama-server on its last sync. Set llamacpp_url in its config to show load status and Load/Unload here.":"Status: "+(LLAMACPP_STATUS[state]||state)+" · model name "+(meta.model_id||m.name.replace(/\.gguf$/i,"")),"muted"));
- if(state==="unknown"||readOnly)return;
+ const box=$("runtime-box"),meta=m.runtime_meta||{},state=meta.status||"unknown",router=m.kind.startsWith("llamaserver/"),label=router?"llama-server":"llama.cpp";
+ box.append(text("h3",label,"section-title"));
+ box.append(text("p",router&&state==="unknown"?"llama-server reported a status this version does not know.":state==="unknown"?"The PC's agent couldn't reach llama-server on its last sync. Set llamacpp_url in its config to show load status and Load/Unload here.":"Status: "+(LLAMACPP_STATUS[state]||state)+" · model name "+(meta.model_id||m.name.replace(/\.gguf$/i,""))+(meta.source?" · from the server's "+({cache:"download cache",models_dir:"models folder",preset:"presets"})[meta.source]:"")+(meta.context_length?" · trained for up to "+ctxLabel(meta.context_length):""),"muted"));
+ if(state==="unknown"||readOnly||["downloading","incomplete"].includes(state))return;
  const status=text("p","","muted"),row=text("div","","runtime-action-row");
  const action=["loaded","loading","sleeping"].includes(state)?"unload":"load";
- const button=text("button",action==="load"?"Load in llama.cpp":"Unload from llama.cpp",action==="load"?"primary":"repo-action");button.type="button";
+ const button=text("button",action==="load"?"Load in "+label:"Unload from "+label,action==="load"?"primary":"repo-action");button.type="button";
  button.addEventListener("click",async()=>{
   button.disabled=true;status.textContent="Sending request to the PC's agent…";
   try{
-   let job=await apiRequest("/api/llamacpp/actions","POST",{device:m.device,path:m.path,action});
+   let job=await apiRequest(router?"/api/llamaserver/actions":"/api/llamacpp/actions","POST",{device:m.device,path:m.path,action});
    while(job.state==="queued"||job.state==="running"){
     status.textContent=job.state==="queued"?"Waiting for the PC's agent…":(action==="load"?"llama-server is loading the model…":"llama-server is unloading the model…");
     await new Promise(r=>setTimeout(r,2500));job=(await apiRequest("/api/downloads")).find(x=>x.id===job.id)||job;
    }
-   if(job.state==="failed"){status.textContent="llama.cpp request failed: "+(job.error||"unknown error");button.disabled=false;return;}
+   if(job.state==="failed"){status.textContent=label+" request failed: "+(job.error||"unknown error");button.disabled=false;return;}
    status.textContent=action==="load"?"Loaded. The status updates after the agent's rescan.":"Unloaded. The status updates after the agent's rescan.";
   }catch(err){status.textContent=err.message;button.disabled=false;}
  });
@@ -484,7 +505,7 @@ function renderLlamaCpp(m){
 }
 function renderLmStudio(m){
  const box=$("runtime-box");box.replaceChildren();
- if(m.kind.startsWith("llamacpp/")){box.hidden=false;renderLlamaCpp(m);return;}
+ if(m.kind.startsWith("llamacpp/")||m.kind.startsWith("llamaserver/")){box.hidden=false;renderLlamaCpp(m);return;}
  box.hidden=!m.kind.startsWith("lmstudio/");if(box.hidden)return;
  const meta=m.runtime_meta||{},quant=meta.quantization||{},loaded=Array.isArray(meta.loaded_instances)?meta.loaded_instances:[],runtimeAgent=agents.find(a=>a.device===m.device.replace(/:lmstudio$/, "")),runtime=runtimeAgent?.lmstudio;
  const heading=text("h3","LM Studio","section-title");box.append(heading);
@@ -516,7 +537,7 @@ function details(m){
  const baseModelVal=(m.source&&m.source.base_model)||m.base_model_guess||(m.local_meta&&m.local_meta.base_model);
  const runtimeMeta=m.runtime_meta||{},runtimeQuant=runtimeMeta.quantization||{};
  for(const [k,v] of Object.entries({
-  Type:m.kind,Device:m.device,Size:fmt(m.size_bytes),Family:(m.family_guess||"Unknown")+(m.family_verified?" (from source)":" (unverified)"),
+  Type:m.kind,Device:m.device,Size:modelSize(m)+(m.runtime_meta?.size_estimated?" (estimated from llama-server's memory report)":""),Family:(m.family_guess||"Unknown")+(m.family_verified?" (from source)":" (unverified)"),
   ...(m.source?{Source:providerName(m.source.provider)+" · "+m.source.model_name+(m.source.version_name?" — "+m.source.version_name:"")+(m.source.provider==="civitai"?(m.source.weights_match?" (same weights; file info differs)":m.source.verified?" (exact hash match)":" (linked by hand, hash differs)"):m.source.reported_by?" (reported by "+providerName(m.source.provider)+")":isLlmServer(m)?" (linked by hand)":"")}:{"Source":isLlmServer(m)?"Not linked to Hugging Face yet":!m.sha256?"Waiting for the PC's agent to hash this file":m.kind.startsWith("ollama/")?"Not on the Ollama registry":m.source_checked?"Not found on Civitai":"Checking Civitai…"}),
   ...(baseModelVal?{"Base model":baseModelVal}:{}),
   ...(m.kind.startsWith("lmstudio/")?{"LM Studio model key":runtimeMeta.model_key||m.checkpoint,"Architecture":runtimeMeta.architecture||"Unknown","Format":runtimeMeta.format||"Unknown","Quantization":runtimeQuant.name||"Unknown","Maximum context":runtimeMeta.max_context_length?Number(runtimeMeta.max_context_length).toLocaleString():"Unknown"}:{}),
@@ -578,8 +599,14 @@ function renderAgents(){
   card.append(text("div",agentStatusText(a),"agent-status"+(s&&s.phase==="error"?" agent-error":"")));
   if(s&&s.phase==="hashing"&&s.total_bytes){const bar=text("div","","bar");const inner=text("span");inner.style.width=Math.min(100,s.done_bytes/s.total_bytes*100)+"%";bar.append(inner);card.append(bar);}
   if(a.hardware)card.append(text("div",[a.hardware.gpu,a.hardware.vram_bytes?Math.round(a.hardware.vram_bytes/2**30)+" GB VRAM":"",a.hardware.ram_bytes?Math.round(a.hardware.ram_bytes/2**30)+" GB RAM":""].filter(Boolean).join(" · "),"model-sub"));
-  card.append(text("div","ComfyUI: "+a.comfyui_count+(a.ollama_count!=null?" · Ollama: "+a.ollama_count:"")+(a.lemonade_count!=null?" · Lemonade: "+a.lemonade_count:"")+(a.lmstudio?.status==="connected"?" · LM Studio: "+a.lmstudio_count:"")+(a.unsloth?.status==="connected"?" · Unsloth: "+a.unsloth_count:"")+(a.llamacpp_count!=null?" · llama.cpp: "+a.llamacpp_count:"")+" · last full sync "+ago(a.last_seen),"model-sub"));
+  card.append(text("div","ComfyUI: "+a.comfyui_count+(a.ollama_count!=null?" · Ollama: "+a.ollama_count:"")+(a.lemonade_count!=null?" · Lemonade: "+a.lemonade_count:"")+(a.lmstudio?.status==="connected"?" · LM Studio: "+a.lmstudio_count:"")+(a.unsloth?.status==="connected"?" · Unsloth: "+a.unsloth_count:"")+(a.llamacpp_count!=null?" · llama.cpp: "+a.llamacpp_count:"")+(a.llamaserver?.status==="connected"?" · llama-server: "+a.llamaserver_count:"")+" · last full sync "+ago(a.last_seen),"model-sub"));
   if(a.unsloth?.status==="unavailable")card.append(text("div","Unsloth unavailable: "+(a.unsloth.error||"check the server and API key"),"model-sub"));
+  const router=a.llamaserver;
+  if(router?.status==="unavailable")card.append(text("div","llama-server unavailable: "+(router.error||"check the server and API key"),"model-sub"));
+  if(router?.status==="connected"){
+   const hw=[router.gpu,router.vram_bytes?Math.round(router.vram_bytes/2**30)+" GB VRAM":"",router.ram_bytes?Math.round(router.ram_bytes/2**30)+" GB RAM":""].filter(Boolean).join(" · ");
+   card.append(text("div","llama-server"+(router.host?" ("+router.host+")":"")+": "+(hw||"hardware unknown; set llamaserver_vram_gb in the agent's config to rate models for it"),"model-sub"));
+  }
   const lm=a.lmstudio;
   if(lm?.status==="connected")card.append(text("div","LM Studio · "+(lm.status||"unknown")+(lm.host?" ("+lm.host+")":"")+(lm.error?" · "+lm.error:"")+([lm.gpu,lm.vram_bytes?Math.round(lm.vram_bytes/2**30)+" GB VRAM":"",lm.ram_bytes?Math.round(lm.ram_bytes/2**30)+" GB RAM":""].filter(Boolean).length?" · "+[lm.gpu,lm.vram_bytes?Math.round(lm.vram_bytes/2**30)+" GB VRAM":"",lm.ram_bytes?Math.round(lm.ram_bytes/2**30)+" GB RAM":""].filter(Boolean).join(" · "):""),"model-sub"));
   const lem=a.lemonade;
@@ -618,6 +645,10 @@ function fillBrowseAgents(){
 function newDownloadStatus(j){
  if(j.state==="queued")return "Waiting for the PC's agent…";
  if(j.state==="running"&&j.provider==="ollama")return "Ollama is pulling "+j.file_name+"…";
+ if(j.provider.startsWith("llamaserver-")&&j.state==="running")return "llama-server is processing a "+j.provider.slice("llamaserver-".length)+" request…";
+ if(j.provider.startsWith("llamaserver-")&&j.state==="done")return "✓ llama-server "+j.provider.slice("llamaserver-".length)+" request finished";
+ if(j.state==="running"&&j.provider==="llamaserver")return "llama-server is downloading "+(j.bytes_done?fmt(j.bytes_done)+(j.size_bytes?" of "+fmt(j.size_bytes):"")+" ":"")+j.file_name+"…";
+ if(j.state==="done"&&j.provider==="llamaserver")return "✓ In llama-server as "+j.file_name+" (not hash verified by ModelHarbor)";
  if(j.state==="running"&&j.provider.startsWith("llamacpp-"))return "llama-server is processing a "+j.provider.slice("llamacpp-".length)+" request…";
  if(j.state==="done"&&j.provider.startsWith("llamacpp-"))return "✓ llama.cpp "+j.provider.slice("llamacpp-".length)+" request finished";
  if(j.state==="running"&&j.provider.startsWith("lmstudio-"))return "LM Studio is processing a "+j.provider.slice("lmstudio-".length)+" request…";
@@ -651,7 +682,9 @@ function lemonadeModelName(repository,path){
 }
 // llama.cpp lists each GGUF in its models folder by file name (mirrors downloads.create_llamacpp).
 const llamacppModelName=(repository,path)=>(path||"").split("/").pop();
-const LLM_SERVERS={llamacpp:{label:"llama.cpp",name:llamacppModelName},ollama:{label:"Ollama",name:ollamaModelName},lemonade:{label:"Lemonade",name:lemonadeModelName},lmstudio:{label:"LM Studio",name:(repo,path)=>"lmstudio:"+repo+":"+lmstudioQuant(path)},unsloth:{label:"Unsloth",name:(repo,path)=>repo+":"+path}};
+const LLM_SERVERS={llamacpp:{label:"llama.cpp",name:llamacppModelName},ollama:{label:"Ollama",name:ollamaModelName},lemonade:{label:"Lemonade",name:lemonadeModelName},lmstudio:{label:"LM Studio",name:(repo,path)=>"lmstudio:"+repo+":"+lmstudioQuant(path)},unsloth:{label:"Unsloth",name:(repo,path)=>repo+":"+path},llamaserver:{label:"llama-server",name:(repo,path,f)=>repo+":"+(f&&f.llamaserver?f.llamaserver.tag:"")}};
+// The size llama-server downloads: every part of a split model (gguf_select.annotate).
+const routerSize=f=>f.llamaserver&&f.llamaserver.parts>1?(f.llamaserver.size_bytes?fmt(f.llamaserver.size_bytes):"size unknown")+" in "+f.llamaserver.parts+" parts":f.size_bytes?fmt(f.size_bytes):"";
 // The context length LLM files are rated for (fit.rate_llm); remembered per browser.
 const CONTEXTS=[4096,8192,16384,32768,65536,131072,262144];
 let llmContext=8192;
@@ -675,16 +708,18 @@ function contextRow(shape,onChange){
  return row;
 }
 // An LLM server that runs on another PC (Lemonade, LM Studio) is rated for that PC, the rest for the agent's.
-const runtimePc=p=>["lemonade","lmstudio","unsloth"].includes(p)?"the "+LLM_SERVERS[p].label+" PC":"your PC";
+const runtimePc=p=>["lemonade","lmstudio","unsloth","llamaserver"].includes(p)?"the "+LLM_SERVERS[p].label+" PC":"your PC";
 // The LLM server the selected PC's agent can reach, in the order Browse prefers them.
 function preferredRuntime(f){
  const a=agents.find(x=>x.device===browseAgent()),rts=f.runtimes||{};
- const up={llamacpp:a&&a.llamacpp_count!=null,lemonade:a&&a.lemonade_count!=null,ollama:a&&a.ollama_count!=null,lmstudio:a&&a.lmstudio_count!=null};
- return ["llamacpp","lemonade","ollama","lmstudio"].find(k=>rts[k]&&up[k])||["llamacpp","ollama","lemonade","lmstudio"].find(k=>rts[k])||null;
+ const up={llamacpp:a&&a.llamacpp_count!=null,lemonade:a&&a.lemonade_count!=null,ollama:a&&a.ollama_count!=null,lmstudio:a&&a.lmstudio_count!=null,llamaserver:a?.llamaserver?.status==="connected"&&f.llamaserver};
+ return ["llamacpp","llamaserver","lemonade","ollama","lmstudio"].find(k=>rts[k]&&up[k])||["llamacpp","ollama","lemonade","lmstudio"].find(k=>rts[k])||null;
 }
 // Which LLM server a GGUF suits best (fit.gguf_runtime); shown only when the destination is an LLM server.
 function runtimeHint(f,provider){
  const o=f.optimized_for;if(!o||!LLM_SERVERS[provider])return null;
+ // "Optimized for Ollama" means a standard quant, which is no reason to avoid llama-server.
+ if(provider==="llamaserver"&&o.runtime==="ollama")return {text:"✓ Runs well in llama.cpp · standard quant",mismatch:false};
  const text=o.runtime==="either"?"⇄ Runs well in llama.cpp and Ollama":"⚡ Optimized for "+LLM_SERVERS[o.runtime].label;
  // Only warn one way: llama.cpp runs Ollama-style quants just as well, but not the reverse.
  const other=provider==="ollama"&&o.runtime==="llamacpp";
@@ -718,7 +753,7 @@ function fileRow(label,onPc,ref,request,f={},behavior={}){
  const show=j=>{
   if(!j){status.textContent="";button.hidden=false;return;}
   status.textContent=newDownloadStatus(j);button.hidden=j.state!=="failed";button.textContent=j.state==="failed"?"Retry download":"Download";
-  if(j&&j.state==="done"&&(j.provider==="lmstudio"||j.provider==="unsloth"))refresh();
+  if(j&&j.state==="done"&&["lmstudio","unsloth","llamaserver"].includes(j.provider))refresh();
   if((j.state==="queued"||j.state==="running")&&j.source_ref===currentRef())setTimeout(async()=>{
    if(view!=="browse"||j.source_ref!==currentRef())return;
    try{show((await apiRequest("/api/downloads")).find(x=>x.id===j.id));}catch(_){}
@@ -727,7 +762,7 @@ function fileRow(label,onPc,ref,request,f={},behavior={}){
  const render=()=>{
   paintFit();
   const server=LLM_SERVERS[request.provider];
-  if(!allowed()){status.textContent=request.provider==="lmstudio"?"LM Studio requires a GGUF with one identifiable quantization in this repository.":(server?server.label:"This destination")+" can import single GGUF model files only.";status.classList.remove("on-pc");button.hidden=true;return;}
+  if(!allowed()){status.textContent=request.provider==="lmstudio"?"LM Studio requires a GGUF with one identifiable quantization in this repository.":request.provider==="llamaserver"?(/-\d{5}-of-\d{5}\.gguf$/i.test(request.remote_path||"")?"Part of a split model: download its first part, and llama-server fetches the rest.":"llama-server downloads by quant, and this file's quant does not name one model here."):(server?server.label:"This destination")+" can import single GGUF model files only.";status.classList.remove("on-pc");button.hidden=true;return;}
   status.classList.remove("on-pc");
   if(installed()){status.textContent=server?"✓ In "+server.label:"✓ On your PC";status.classList.add("on-pc");button.hidden=true;return;}
   button.hidden=false;
@@ -911,6 +946,7 @@ function hfInspectCard(data){
  folderRow.append(text("span","Save into: ","muted"));
  const folderSelect=document.createElement("select");folderSelect.setAttribute("aria-label","Target folder");
  const hasGguf=data.files.some(f=>isOllamaCompatiblePath(f.path));
+ const hasRouter=data.files.some(f=>f.llamaserver);
  const primaryCanOllama=!!data.primary_file&&isOllamaCompatiblePath(data.primary_file.path)&&
   data.files.filter(f=>f.path.split("/").pop().toLowerCase()===data.primary_file.path.split("/").pop().toLowerCase()).length===1;
  // Each LLM server is offered only while the PC's last sync could reach it.
@@ -918,7 +954,8 @@ function hfInspectCard(data){
  const ollamaUp=hasGguf&&(!agent||agent.ollama_count!=null),lemonadeUp=hasGguf&&(!agent||agent.lemonade_count!=null);
  const llamacppUp=hasGguf&&!!agent&&agent.llamacpp_count!=null;  // only PCs whose agent has a llama.cpp folder set
  // Default to an LLM server only when the selected file can actually be imported there.
- const llmDefault=primaryCanOllama?(llamacppUp?"llamacpp":lemonadeUp?"lemonade":ollamaUp?"ollama":null):null;
+ const routerUp=hasRouter&&!!agent?.online&&agent.llamaserver?.status==="connected";
+ const llmDefault=routerUp&&!llamacppUp&&(data.recommended||{}).llamaserver&&isLlm?"llamaserver":primaryCanOllama?(llamacppUp?"llamacpp":lemonadeUp?"lemonade":ollamaUp?"ollama":null):null;
  (data.available_folders||[data.target_folder,"loras","checkpoints"]).forEach(f=>{
   const opt=new Option(f,f);if(f===data.target_folder&&!llmDefault)opt.selected=true;folderSelect.append(opt);
  });
@@ -930,25 +967,26 @@ function hfInspectCard(data){
   folderSelect.prepend(new Option("LM Studio (download GGUF)","lmstudio"));
  if(hasGguf&&agent?.online&&agent.unsloth?.status==="connected")
   folderSelect.prepend(new Option("Unsloth (download GGUF)","unsloth"));
+ if(routerUp)folderSelect.prepend(new Option("llama-server (router downloads GGUF)","llamaserver",llmDefault==="llamaserver",llmDefault==="llamaserver"));
  folderRow.append(folderSelect);
  // A language model has no ComfyUI folder; without a reachable LLM server there is nowhere to put it.
  if(isLlm&&!folderSelect.options.length){
   const link=document.createElement("a");link.href=data.url;link.target="_blank";link.rel="noopener noreferrer";link.textContent="Open on Hugging Face ↗";link.className="model-sub";
-  info.append(title,meta,capabilitiesBox(data.capabilities),text("p","This is a language model, not a ComfyUI model. Set up llama.cpp, Ollama, Lemonade or LM Studio on "+(browseAgent()||"the PC")+" to download it from here.","companion-warning"),link);
+  info.append(title,meta,capabilitiesBox(data.capabilities),text("p","This is a language model, not a ComfyUI model. Set up llama.cpp, llama-server, Ollama, Lemonade or LM Studio on "+(browseAgent()||"the PC")+" to download it from here.","companion-warning"),link);
   card.append(info);return card;
  }
  const llm=()=>LLM_SERVERS[folderSelect.value];
  const hfRequest=f=>({repository:data.repository,remote_path:f.path,base_model:data.base_model,trigger_words:data.trigger_words,
   get provider(){return llm()?folderSelect.value:"huggingface";},get folder(){return llm()?null:folderSelect.value;}});
- const hfRef=f=>llm()?(folderSelect.value==="lmstudio"?llm().name(data.repository,f.path):folderSelect.value+":"+llm().name(data.repository,f.path)):"huggingface:"+data.repository+"/"+f.path;
+ const hfRef=f=>llm()?(folderSelect.value==="lmstudio"?llm().name(data.repository,f.path):folderSelect.value+":"+llm().name(data.repository,f.path,f)):"huggingface:"+data.repository+"/"+f.path;
  const hfInstalled=f=>{
   if(!llm())return !!f.on_pc;
   if(folderSelect.value==="unsloth")return false; // Repository inventory does not identify individual variants.
-  const name=llm().name(data.repository,f.path).toLowerCase(),device=(browseAgent()||"")+":"+folderSelect.value;
+  const name=llm().name(data.repository,f.path,f).toLowerCase(),device=(browseAgent()||"")+":"+folderSelect.value;
   if(folderSelect.value==="lmstudio")return models.some(m=>m.device===device&&m.runtime_meta&&m.runtime_meta.model_key&&m.runtime_meta.model_key.toLowerCase().includes(data.repository.toLowerCase())&&String(m.runtime_meta.quantization&&m.runtime_meta.quantization.name||"").toUpperCase()===lmstudioQuant(f.path));
-  return models.some(m=>m.device===device&&m.name.toLowerCase()===name);
+  return models.some(m=>m.device===device&&m.name.toLowerCase()===name&&!["downloading","incomplete"].includes(m.runtime_meta?.status));
  };
- const hfBehavior=f=>({destination:folderSelect,isAllowed:()=>{if(!llm())return true;const unique=data.files.filter(x=>x.path.split("/").pop().toLowerCase()===f.path.split("/").pop().toLowerCase()).length===1;return folderSelect.value==="lmstudio"?f.path.toLowerCase().endsWith(".gguf")&&!!lmstudioQuant(f.path)&&data.files.filter(x=>x.path.toLowerCase().endsWith(".gguf")&&lmstudioQuant(x.path)===lmstudioQuant(f.path)).length===1:isOllamaCompatiblePath(f.path)&&unique;}});
+ const hfBehavior=f=>({destination:folderSelect,isAllowed:()=>{if(!llm())return true;if(folderSelect.value==="llamaserver")return !!f.llamaserver;const unique=data.files.filter(x=>x.path.split("/").pop().toLowerCase()===f.path.split("/").pop().toLowerCase()).length===1;return folderSelect.value==="lmstudio"?f.path.toLowerCase().endsWith(".gguf")&&!!lmstudioQuant(f.path)&&data.files.filter(x=>x.path.toLowerCase().endsWith(".gguf")&&lmstudioQuant(x.path)===lmstudioQuant(f.path)).length===1:isOllamaCompatiblePath(f.path)&&unique;}});
  if(agent?.unsloth?.status==="connected")folderRow.append(text("span"," Compatibility is an estimate: format and memory fit do not guarantee architecture support.","model-sub"));
  const primaryBox=text("div","","primary-file-box");
  // The recommended file depends on where it goes: the best copy for ComfyUI, or the best GGUF for that
@@ -966,7 +1004,7 @@ function hfInspectCard(data){
   const header=text("div","","primary-header"),dest=destination();
   header.append(text("span",data.specified_path?"★ Selected file from link":"★ Recommended for "+(llm()?llm().label+" on "+runtimePc(dest):"ComfyUI on your PC"),"primary-badge"));
   primaryBox.append(header);
-  primaryBox.append(fileRow(pf.name+(pf.size_bytes?" · "+fmt(pf.size_bytes):"")+(pf.sha256?"":" · no published hash"),
+  primaryBox.append(fileRow(pf.name+(dest==="llamaserver"?(routerSize(pf)?" · "+routerSize(pf):""):pf.size_bytes?" · "+fmt(pf.size_bytes):"")+(pf.sha256?"":" · no published hash"),
    ()=>hfInstalled(pf),()=>hfRef(pf),
    hfRequest(pf),pf,{isAllowed:hfBehavior(pf).isAllowed}));
  };
@@ -978,13 +1016,35 @@ function hfInspectCard(data){
   toggle.textContent=files.hidden?"Browse all "+data.files.length+" repository files ▾":"Hide repository files ▴";
  });
  data.files.forEach(f=>{
-  const label=()=>{const pf=primaryFor(destination());return f.path+(pf&&f.path===pf.path?" (recommended)":"")+(f.size_bytes?" · "+fmt(f.size_bytes):"")+(f.sha256?"":" · no published hash");};
+  const label=()=>{const pf=primaryFor(destination()),size=destination()==="llamaserver"?routerSize(f):f.size_bytes?fmt(f.size_bytes):"";return f.path+(pf&&f.path===pf.path?" (recommended)":"")+(size?" · "+size:"")+(f.sha256?"":" · no published hash");};
   files.append(fileRow(label,
    ()=>hfInstalled(f),()=>hfRef(f),
    hfRequest(f),f,hfBehavior(f)));
  });
  const link=document.createElement("a");link.href=data.url;link.target="_blank";link.rel="noopener noreferrer";link.textContent="Open on Hugging Face ↗";link.className="model-sub";
  info.append(title,meta,capabilitiesBox(data.capabilities),ctxRow,folderRow,primaryBox,toggle,link);card.append(info,files);return card;
+}
+// Trending GGUF models, each with the file that suits the llama.cpp PC best (llamaserver.picks).
+function llamaPickCard(item,runtime){
+ const card=text("article","","browse-card"),info=text("div","","browse-info"),f=item.file;
+ info.append(text("strong",item.id.split("/").pop(),"repo-title"),text("div",["by "+item.id.split("/")[0],item.downloads!=null?"↓ "+Number(item.downloads).toLocaleString():"",item.likes!=null?"♥ "+Number(item.likes).toLocaleString():"",item.gguf?.architecture||"",item.gguf?.context_length?"up to "+ctxLabel(item.gguf.context_length)+" context":""].filter(Boolean).join(" · "),"model-sub"));
+ const name=LLM_SERVERS[runtime].name(item.id,f.path,f),device=(browseAgent()||"")+":"+runtime,size=runtime==="llamaserver"?routerSize(f):f.size_bytes?fmt(f.size_bytes):"";
+ info.append(fileRow(f.name+(size?" · "+size:""),()=>models.some(m=>m.device===device&&m.name.toLowerCase()===name.toLowerCase()&&!["downloading","incomplete"].includes(m.runtime_meta?.status)),
+  runtime+":"+name,{provider:runtime,repository:item.id,remote_path:f.path},f));
+ const other=text("button","Other sizes and details","repo-action");other.type="button";other.onclick=()=>inspectLink(item.url);
+ const link=document.createElement("a");link.href=item.url;link.target="_blank";link.rel="noopener noreferrer";link.textContent="Open on Hugging Face ↗";link.className="model-sub";
+ info.append(other,link);card.append(info);return card;
+}
+async function browseLlamaPicks(){
+ const list=$("browse-list"),agent=agents.find(a=>a.device===browseAgent());
+ const runtime=agent?.llamaserver?.status==="connected"?"llamaserver":agent?.llamacpp_count!=null?"llamacpp":null;
+ $("browse-more").hidden=true;
+ if(!runtime){list.replaceChildren(text("p","No llama.cpp on "+(browseAgent()||"the PC")+". Set llamaserver_enabled (a llama-server in router mode) or llamacpp_models_dir in its agent's config.","companion-warning"));$("browse-results").textContent="";return;}
+ const data=await apiRequest("/api/browse/llamacpp?"+new URLSearchParams({agent:browseAgent()||"",kind:$("browse-llm-kind").value,runtime,context:llmContext}));
+ const note=text("p",(data.rated?"Trending models from llama.cpp's maintainers, Unsloth, bartowski and LM Studio Community, each with its largest quant that fits "+runtimePc(runtime)+" with room for "+ctxLabel(llmContext)+" of context. Models that fit its VRAM come first.":"The hardware of "+runtimePc(runtime)+" is unknown, so these are Q4_K_M or the smallest file."+(runtime==="llamaserver"?" Set llamaserver_vram_gb in the agent's config to rate them.":""))+" Estimates from size and quant, not benchmarks.","muted");
+ list.replaceChildren(contextRow({},()=>browseSearch(false)),note,...data.items.map(item=>llamaPickCard(item,runtime)));
+ $("browse-results").textContent=data.items.length+" models for "+LLM_SERVERS[runtime].label;
+ if(!data.items.length)list.append(text("p","No suitable models found.","muted"));
 }
 async function inspectLink(url){
  url=(url||"").trim();if(!url)return;
@@ -1011,14 +1071,16 @@ async function inspectLink(url){
 async function browseSearch(more){
  const list=$("browse-list"),provider=$("browse-provider").value,q=$("browse-q").value.trim();
  if(!more&&provider==="ollama")return inspectLink(q);
- if(!more&&(q.startsWith("http://")||q.startsWith("https://")||q.includes("huggingface.co")||q.includes("hf.co")||(provider==="huggingface"&&/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(q)))){
+ if(!more&&provider!=="llamacpp"&&(q.startsWith("http://")||q.startsWith("https://")||q.includes("huggingface.co")||q.includes("hf.co")||(provider==="huggingface"&&/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(q)))){
   return inspectLink(q);
  }
  if(!more){list.replaceChildren(text("p","Searching…","muted"));browseCursor=null;}
  $("browse-go").disabled=$("browse-more").disabled=true;
  try{
   browseJobs=await apiRequest("/api/downloads").catch(()=>[]);
-  if(provider==="huggingface"){
+  if(provider==="llamacpp"){
+   await browseLlamaPicks();
+  }else if(provider==="huggingface"){
    const data=await apiRequest("/api/browse/huggingface?"+new URLSearchParams({q,type:$("browse-hf-type").value,base:$("browse-hf-base").value,sort:$("browse-hf-sort").value}));
    list.replaceChildren(...data.items.map(repoCard));$("browse-more").hidden=true;
    $("browse-results").textContent=data.items.length+" repositories";
@@ -1049,7 +1111,7 @@ $("browse-link").addEventListener("keydown",e=>{if(e.key==="Enter")inspectLink($
 $("browse-go").addEventListener("click",()=>browseSearch(false));
 $("browse-more").addEventListener("click",()=>browseSearch(true));
 $("browse-q").addEventListener("keydown",e=>{if(e.key==="Enter")browseSearch(false);});
-$("browse-provider").addEventListener("change",()=>{const site=$("browse-provider").value;["browse-type","browse-base","browse-sort"].forEach(id=>$(id).hidden=site!=="civitai");["browse-hf-type","browse-hf-base","browse-hf-sort"].forEach(id=>$(id).hidden=site!=="huggingface");["browse-ms-type","browse-ms-sort"].forEach(id=>$(id).hidden=site!=="modelscope");});
+$("browse-provider").addEventListener("change",()=>{const site=$("browse-provider").value;["browse-type","browse-base","browse-sort"].forEach(id=>$(id).hidden=site!=="civitai");["browse-hf-type","browse-hf-base","browse-hf-sort"].forEach(id=>$(id).hidden=site!=="huggingface");["browse-ms-type","browse-ms-sort"].forEach(id=>$(id).hidden=site!=="modelscope");$("browse-llm-kind").hidden=site!=="llamacpp";$("browse-q").hidden=site==="llamacpp";if(site==="llamacpp")browseSearch(false);});
 try{$("browse-mature").checked=localStorage.getItem("modelharbor_mature")==="1";}catch(_){}
 $("browse-mature").addEventListener("change",()=>{try{localStorage.setItem("modelharbor_mature",$("browse-mature").checked?"1":"0");}catch(_){}});
 try{$("browse-compatible").checked=localStorage.getItem("modelharbor_browse_compatible")==="1";}catch(_){}
@@ -1280,7 +1342,7 @@ function renderDownloadTray(){
    fill.style.width=Math.min(100,(j.bytes_done/j.size_bytes)*100)+"%";bar.append(fill);row.append(bar);
    row.append(text("small",fmt(j.bytes_done)+" / "+fmt(j.size_bytes),"model-sub"));
   }else if(j.state==="done"){
-   row.append(text("small",j.provider==="lmstudio"?"✓ Downloaded by LM Studio (not hash verified)":j.provider==="unsloth"?"✓ Downloaded by Unsloth (not hash verified)":j.provider.startsWith("lmstudio-")?"✓ LM Studio "+j.provider.slice("lmstudio-".length)+" request finished":"✓ Verified & saved: "+shortPath(j.result_path),"model-sub"));
+   row.append(text("small",j.provider==="lmstudio"?"✓ Downloaded by LM Studio (not hash verified)":j.provider==="unsloth"?"✓ Downloaded by Unsloth (not hash verified)":j.provider.startsWith("llamaserver")||j.provider.startsWith("llamacpp-")?newDownloadStatus(j):j.provider.startsWith("lmstudio-")?"✓ LM Studio "+j.provider.slice("lmstudio-".length)+" request finished":"✓ Verified & saved: "+shortPath(j.result_path),"model-sub"));
   }else if(j.state==="failed"){
    row.append(text("small","✗ "+(j.error||"failed"),"model-sub"));
   }

@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 import requests
 import llamacpp_scan
+import llamaserver_scan
 import unsloth_scan
 from hash_worker import allowed_file
 from hash_cache import sha256_file
@@ -317,7 +318,8 @@ def download_llamacpp(session, job, models_dir, restart_command, report_progress
 
 def process_one(session, server, token, agent, roots, ollama_url, lemonade_url=LEMONADE_URL, lemonade_load=True,
                 lmstudio_url="http://127.0.0.1:1234", llamacpp_dir=None, llamacpp_restart=None,
-                llamacpp_url=llamacpp_scan.DEFAULT_URL, unsloth_url="http://127.0.0.1:8888", unsloth_enabled=False):
+                llamacpp_url=llamacpp_scan.DEFAULT_URL, unsloth_url="http://127.0.0.1:8888",
+                unsloth_enabled=False, llamaserver_url=llamaserver_scan.DEFAULT_URL, llamaserver_enabled=False):
     headers = {"X-ModelHarbor-Token": token}
     base = server.rstrip("/") + "/api/downloads/"
     res = session.get(base + "next", params={"agent": agent}, headers=headers, timeout=20)
@@ -352,6 +354,16 @@ def process_one(session, server, token, agent, roots, ollama_url, lemonade_url=L
         elif job["provider"] in ("llamacpp-load", "llamacpp-unload"):
             llamacpp_scan.action(session, llamacpp_url, job["provider"].split("-", 1)[1], job["file_name"])
             result["result_path"] = "llamacpp://" + job["file_name"]
+        elif job["provider"] in ("llamaserver", "llamaserver-load", "llamaserver-unload"):
+            if not llamaserver_enabled:
+                raise ValueError("llama-server is disabled in the agent configuration")
+            name = job["file_name"]
+            if job["provider"] == "llamaserver":
+                name = llamaserver_scan.download(session, llamaserver_url, name, report_progress,
+                                                 bool(job.get("runtime_job_id")), job.get("size_bytes"))
+            else:
+                llamaserver_scan.action(session, llamaserver_url, job["provider"].split("-", 1)[1], name)
+            result["result_path"] = "llamaserver://" + name
         elif job["provider"] == "llamacpp":
             result["sha256"], result["result_path"] = download_llamacpp(
                 session, job, llamacpp_dir, llamacpp_restart, report_progress)
@@ -395,7 +407,8 @@ def delete_files(job, roots, hasher=sha256_file):
             if side.is_file() and not side.is_symlink():
                 side.unlink()
 
-def process_delete(session, server, token, agent, roots, llamacpp_dir=None, llamacpp_restart=None, unsloth_url="http://127.0.0.1:8888", unsloth_enabled=False):
+def process_delete(session, server, token, agent, roots, llamacpp_dir=None, llamacpp_restart=None, unsloth_url="http://127.0.0.1:8888", unsloth_enabled=False,
+                   llamaserver_url=llamaserver_scan.DEFAULT_URL, llamaserver_enabled=False):
     headers = {"X-ModelHarbor-Token": token}
     base = server.rstrip("/") + "/api/deletes/"
     res = session.get(base + "next", params={"agent": agent}, headers=headers, timeout=20)
@@ -410,6 +423,10 @@ def process_delete(session, server, token, agent, roots, llamacpp_dir=None, llam
             if not unsloth_enabled:
                 raise ValueError("Unsloth is disabled in the agent configuration")
             unsloth_scan.delete_cached(session, unsloth_url, job.get("runtime_meta") or {})
+        elif job.get("device", "").endswith(":llamaserver"):
+            if not llamaserver_enabled:
+                raise ValueError("llama-server is disabled in the agent configuration")
+            llamaserver_scan.delete(session, llamaserver_url, job.get("runtime_meta") or {})
         else:
             delete_files(job, list(roots) + ([str(llama_root)] if llama_root else []))
     except (OSError, ValueError, requests.RequestException) as exc:

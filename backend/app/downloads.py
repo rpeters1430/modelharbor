@@ -178,7 +178,8 @@ def request_cleanup(db, job_id):
     if not row:
         raise HTTPException(404, "Unknown download")
     device, path, provider, state, result_path, cleanup = row
-    if provider in ("ollama", "lemonade", "lmstudio", "unsloth", "lmstudio-load", "lmstudio-unload", "llamacpp-load", "llamacpp-unload"):
+    if provider in ("ollama", "lemonade", "lmstudio", "unsloth", "llamaserver", "llamaserver-load", "llamaserver-unload",
+                    "lmstudio-load", "lmstudio-unload", "llamacpp-load", "llamacpp-unload"):
         raise HTTPException(409, "The LLM server manages its own model files")
     if state != "done" or not result_path:
         raise HTTPException(409, "The new version must finish downloading and pass its hash check first")

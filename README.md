@@ -13,6 +13,7 @@ Self-hosted, mobile-friendly AI model inventory and management dashboard for **C
 - Convert tab: shrink diffusion models and text encoders that don't fit the GPU to ComfyUI's `int8_convrot` format on the PC, and recognise your own conversions. See [docs/WINDOWS_AGENT.md](docs/WINDOWS_AGENT.md).
 - Paste an Ollama website link in **Browse → Inspect link**, or choose **Ollama** and enter `model:tag`. Select the PC and click **Download**. The PC’s agent asks local Ollama to pull the exact tag, including bundled layers and configuration. Progress and failures appear in the download tray. Names without a tag use `latest`; Ollama must be running on the PC.
 - llama.cpp: hash-checked Hugging Face GGUF downloads straight into `llama-server`'s models folder, which then restarts so the model is ready. See [llama.cpp setup](docs/LLAMACPP.md).
+- llama-server in router mode, on this PC or another: view, download, load, unload and delete its models through its API, and find the best GGUF for its hardware under **Browse → Best for llama.cpp**.
 - Ollama, Lemonade and LM Studio inventory from their local APIs, with one-click import of Hugging Face GGUF files. Each is shown only while the PC's agent can reach it. LM Studio also supports queued load/unload actions; see [LM Studio setup](docs/LMSTUDIO.md).
 - Multi-platform Docker image published to GitHub Container Registry (GHCR).
 

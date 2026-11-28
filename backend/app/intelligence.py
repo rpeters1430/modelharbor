@@ -3,7 +3,7 @@ import re
 from collections import defaultdict
 
 def physical_device(source):
-    return source.rsplit(":", 1)[0] if source.endswith((":comfyui", ":ollama", ":lemonade", ":llamacpp")) else source
+    return source.rsplit(":", 1)[0] if source.endswith((":comfyui", ":ollama", ":lemonade", ":llamacpp", ":llamaserver")) else source
 
 PATTERNS = (
     (r"krea.?2", "Krea 2"),  # before FLUX, which "Flux.1 Krea" belongs to
@@ -48,7 +48,7 @@ def enrich(records):
             seen_files.add(file_key)
         if file_key and record.get("source") and file_key not in sources:
             sources[file_key] = (record["source"], record.get("update"))
-        if record["size_bytes"] > 0 and not record["kind"].startswith(("ollama/", "lemonade/")):
+        if record["size_bytes"] > 0 and not record["kind"].startswith(("ollama/", "lemonade/", "llamaserver/")):
             groups[_dup_key(record)].add(file_key or index)
     result = []
     for index, record in enumerate(records):

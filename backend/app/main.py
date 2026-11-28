@@ -19,7 +19,7 @@ from .hf_repository import list_model_files, validate_repo
 from .hf_inspect import inspect_huggingface, recommend_primary
 from .suggest_matches import suggest_matches, link_huggingface
 from . import gguf_meta
-from . import browse, converts, deletes, downloads, fit, civitai_credentials, workflow_audit
+from . import browse, converts, deletes, downloads, fit, civitai_credentials, llamaserver, workflow_audit
 from .sources import _civitai_model, _file_sha, fetch
 from .sources import annotate, ignore_key, civitai_check, civitai_link, civitai_unlink, civitai_versions, ensure_tables as ensure_source_tables, start_worker
 from .hash_matches import ensure_tables, queue_job, claim_job, finish_job, get_job, select_match, selected_for_inventory
@@ -173,6 +173,8 @@ class Heartbeat(BaseModel):
     lmstudio: LMStudioInfo | None = None
     unsloth_count: int | None = Field(default=None, ge=0)
     unsloth: LMStudioInfo | None = None
+    llamaserver_count: int | None = Field(default=None, ge=0)
+    llamaserver: LMStudioInfo | None = None  # a llama-server in router mode, which may not be on the agent's PC
     llamacpp_count: int | None = Field(default=None, ge=0)  # GGUF files in the llama.cpp models folder
     ollama: OllamaInfo | None = None
     hardware: Hardware | None = None
@@ -224,6 +226,10 @@ def _migrate(db):
         db.execute("ALTER TABLE agent_heartbeats ADD COLUMN unsloth_count INTEGER")
     if "unsloth" not in heartbeat_columns:
         db.execute("ALTER TABLE agent_heartbeats ADD COLUMN unsloth TEXT")
+    if "llamaserver_count" not in heartbeat_columns:
+        db.execute("ALTER TABLE agent_heartbeats ADD COLUMN llamaserver_count INTEGER")
+    if "llamaserver" not in heartbeat_columns:
+        db.execute("ALTER TABLE agent_heartbeats ADD COLUMN llamaserver TEXT")  # JSON from the agent
     db.execute("""CREATE TABLE IF NOT EXISTS agent_status (
         device TEXT PRIMARY KEY, phase TEXT NOT NULL, done INTEGER, total INTEGER,
         done_bytes INTEGER, total_bytes INTEGER, current TEXT, message TEXT,
@@ -275,8 +281,8 @@ def _unreachable_runtimes(db):
     """Inventory devices ("pc:lemonade") of LLM servers the agent could not reach on its last sync.
     The agent keeps their old list so it returns when the server is back; until then it is not shown."""
     hidden = set()
-    for device, ollama, lemonade, lmstudio, llamacpp, unsloth in db.execute(
-            "SELECT device,ollama_count,lemonade_count,lmstudio,llamacpp_count,unsloth FROM agent_heartbeats"):
+    for device, ollama, lemonade, lmstudio, llamacpp, unsloth, router in db.execute(
+            "SELECT device,ollama_count,lemonade_count,lmstudio,llamacpp_count,unsloth,llamaserver FROM agent_heartbeats"):
         if ollama is None:
             hidden.add(device + ":ollama")
         # The agent clears llama.cpp's list when it is not configured, so None means its folder was missing.
@@ -295,6 +301,8 @@ def _unreachable_runtimes(db):
                 hidden.add(device + ":unsloth")
         except (TypeError, ValueError, AttributeError):
             hidden.add(device + ":unsloth")
+        if router and llamaserver.json_object(router).get("status") != "connected":
+            hidden.add(device + ":llamaserver")
     return hidden
 
 def authorize(value):
@@ -309,6 +317,11 @@ def inventory(payload: Inventory, x_modelharbor_token: str | None = Header(defau
         raise HTTPException(status_code=422, detail="Invalid inventory")
     with closing(connect()) as db:
         with db:
+            if payload.device.endswith(":llamaserver"):
+                sizes = llamaserver.known_sizes(db, payload.device)
+                for m in payload.models:
+                    m.size_bytes = m.size_bytes or sizes.get(m.path.casefold(), 0)
+                    llamaserver.apply_estimate(m)
             db.execute("DELETE FROM models WHERE device=?", (payload.device,))
             db.executemany("""INSERT INTO models (device,path,name,kind,size_bytes,modified_ns,file_id,sha256,weights_sha256,trigger_words,base_model_guess,meta_title,checkpoint,update_available,runtime_meta)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -343,6 +356,9 @@ def heartbeat(payload: Heartbeat, x_modelharbor_token: str | None = Header(defau
             if payload.unsloth is not None:
                 db.execute("UPDATE agent_heartbeats SET unsloth_count=?,unsloth=? WHERE device=?",
                            (payload.unsloth_count, unsloth, payload.device))
+            if payload.llamaserver is not None:
+                db.execute("UPDATE agent_heartbeats SET llamaserver_count=?,llamaserver=? WHERE device=?",
+                           (payload.llamaserver_count, payload.llamaserver.model_dump_json(), payload.device))
     return {"ok": True}
 
 @app.get("/api/agents")
@@ -351,7 +367,7 @@ def agents(x_modelharbor_token: str | None = Header(default=None)):
     with closing(connect()) as db:
         rows = db.execute("""SELECT h.device,h.last_seen,h.comfyui_count,h.ollama_count,
             s.phase,s.done,s.total,s.done_bytes,s.total_bytes,s.current,s.message,s.started_at,s.updated_at,
-            s.worker_seen,s.scan_requested_at,h.hardware,h.lemonade_count,h.lemonade,h.lmstudio_count,h.lmstudio,h.llamacpp_count,h.unsloth_count,h.unsloth
+            s.worker_seen,s.scan_requested_at,h.hardware,h.lemonade_count,h.lemonade,h.lmstudio_count,h.lmstudio,h.llamacpp_count,h.unsloth_count,h.unsloth,h.llamaserver_count,h.llamaserver
             FROM agent_heartbeats h LEFT JOIN agent_status s ON s.device=h.device ORDER BY h.device""").fetchall()
     now = int(time.time())
     result = []
@@ -364,6 +380,7 @@ def agents(x_modelharbor_token: str | None = Header(default=None)):
             "lemonade": json.loads(r[17]) if r[17] else None, "status": status,
             "lmstudio_count": r[18], "lmstudio": json.loads(r[19]) if r[19] else None, "llamacpp_count": r[20],
             "unsloth_count": r[21], "unsloth": json.loads(r[22]) if r[22] else None,
+            "llamaserver_count": r[23], "llamaserver": json.loads(r[24]) if r[24] else None,
             # The worker polls every ~20 s, so two minutes of silence means it is not running.
             "worker_running": now - worker_seen <= 120, "worker_seen": worker_seen or None,
             "scan_requested": bool(r[14]), "hardware": json.loads(r[15]) if r[15] else None})
@@ -385,7 +402,7 @@ def remove_agent(device: str, x_modelharbor_token: str | None = Header(default=N
             if int(time.time()) - max(row) <= 3900:
                 raise HTTPException(409, "This device is online. Stop its agent before removing it.")
             sources = (device, *(device + ":" + runtime for runtime in
-                                ("comfyui", "ollama", "lemonade", "lmstudio", "llamacpp", "unsloth")))
+                                ("comfyui", "ollama", "lemonade", "lmstudio", "llamacpp", "unsloth", "llamaserver")))
             placeholders = ",".join("?" for _ in sources)
             removed = db.execute(f"DELETE FROM models WHERE device IN ({placeholders})", sources).rowcount
             for table in ("selected_matches", "hash_jobs"):
@@ -414,9 +431,12 @@ def _runtime_hardware(db, agent):
     unsloth = _hardware(db, agent, "unsloth")
     if not unsloth or unsloth.get("status") != "connected" or not (unsloth.get("vram_bytes") or unsloth.get("ram_bytes")):
         unsloth = None
+    router = _hardware(db, agent, "llamaserver")
+    if not router or router.get("status") != "connected" or not (router.get("vram_bytes") or router.get("ram_bytes")):
+        router = None
     # Ollama on another machine (ollama_url): its hardware is unknown, so its files go unrated.
     return {"llamacpp": hw, "ollama": None if ollama and ollama.get("local") is False else hw, "lemonade": _hardware(db, agent, "lemonade"),
-            "lmstudio": _hardware(db, agent, "lmstudio"), "unsloth": unsloth}
+            "lmstudio": _hardware(db, agent, "lmstudio"), "unsloth": unsloth, "llamaserver": router}
 
 class AgentStatus(BaseModel):
     device: str = Field(min_length=1, max_length=100)
@@ -815,6 +835,21 @@ def browse_huggingface(q: str = "", type: str = "", sort: str = "Trending", base
     except (OSError, ValueError) as exc:
         raise HTTPException(502, "Hugging Face is unavailable right now") from exc
 
+@app.get("/api/browse/llamacpp")
+def browse_llamacpp(agent: str = "", kind: str = "chat", runtime: str = "llamaserver",
+                    context: int = Query(default=fit.DEFAULT_CONTEXT, ge=512, le=1_048_576),
+                    x_modelharbor_token: str | None = Header(default=None)):
+    """Popular GGUF models with the file of each that suits the llama.cpp PC best."""
+    authorize(x_modelharbor_token)
+    if runtime not in ("llamaserver", "llamacpp"):
+        raise HTTPException(422, "Unsupported runtime")
+    with closing(connect()) as db:
+        hw, shas = _runtime_hardware(db, agent)[runtime], browse.local_shas(db)
+    try:
+        return llamaserver.picks(kind, runtime, hw, context, list_model_files, shas=shas, read_header=_gguf_shape)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(502, "Hugging Face is unavailable right now") from exc
+
 @app.get("/api/browse/modelscope")
 def browse_modelscope(q: str = "", type: str = "", sort: str = "Most Downloaded", cursor: str = "1",
                       x_modelharbor_token: str | None = Header(default=None)):
@@ -857,7 +892,7 @@ def inspect_ollama(model: str, x_modelharbor_token: str | None = Header(default=
 class NewDownload(BaseModel):
     ollama_model: str | None = Field(default=None, max_length=512)
     agent: str = Field(min_length=1, max_length=100)
-    provider: str = Field(pattern=r"^(civitai|huggingface|modelscope|ollama|lemonade|lmstudio|llamacpp|unsloth)$")
+    provider: str = Field(pattern=r"^(civitai|huggingface|modelscope|ollama|lemonade|lmstudio|llamacpp|unsloth|llamaserver)$")
     model_id: int | None = Field(default=None, ge=1)
     version_id: int | None = Field(default=None, ge=1)
     file_id: int | None = Field(default=None, ge=1)
@@ -877,7 +912,7 @@ def new_download(payload: NewDownload, x_modelharbor_token: str | None = Header(
         with closing(connect()) as db:
             with db:
                 return downloads.create_ollama_pull(db, payload.agent, name)
-    if payload.provider in ("ollama", "lemonade", "lmstudio", "llamacpp", "unsloth"):  # a Hugging Face GGUF for the PC's LLM server
+    if payload.provider in ("ollama", "lemonade", "lmstudio", "llamacpp", "unsloth", "llamaserver"):  # a Hugging Face GGUF for the PC's LLM server
         repo = validate_repo(payload.repository or "")
         files = list_model_files(repo)["files"]
         if not any(f["path"] == payload.remote_path for f in files):
@@ -893,6 +928,8 @@ def new_download(payload: NewDownload, x_modelharbor_token: str | None = Header(
                 if payload.provider == "llamacpp":
                     item = next(f for f in files if f["path"] == payload.remote_path)
                     return downloads.create_llamacpp(db, payload.agent, repo, item)
+                if payload.provider == "llamaserver":
+                    return llamaserver.create_download(db, payload.agent, repo, payload.remote_path, files)
                 if payload.provider == "lemonade":
                     size = next(f.get("size_bytes") for f in files if f["path"] == payload.remote_path)
                     return downloads.create_lemonade(db, payload.agent, repo, payload.remote_path, size)
@@ -1023,6 +1060,33 @@ def llamacpp_action(payload: LlamaCppActionRequest, x_modelharbor_token: str | N
                 raise HTTPException(409, "The PC's agent hasn't synced recently")
             model_id = meta.get("model_id") or (row[2][:-5] if row[2].lower().endswith(".gguf") else row[2])
             return downloads.create_llamacpp_action(db, agent, payload.device, payload.path, payload.action, model_id)
+
+@app.post("/api/llamaserver/actions", status_code=202)
+def llamaserver_action(payload: LlamaCppActionRequest, x_modelharbor_token: str | None = Header(default=None)):
+    """Load or unload a model on a llama-server in router mode, through the PC's agent."""
+    authorize(x_modelharbor_token)
+    if not payload.device.endswith(":llamaserver"):
+        raise HTTPException(422, "Choose a llama-server model")
+    agent = downloads.physical_device(payload.device)
+    with closing(connect()) as db:
+        with db:
+            row = db.execute("SELECT runtime_meta FROM models WHERE device=? AND path=? AND kind LIKE 'llamaserver/%'",
+                             (payload.device, payload.path)).fetchone()
+            if not row:
+                raise HTTPException(404, "llama-server model not found in inventory")
+            heartbeat = db.execute("SELECT last_seen,llamaserver FROM agent_heartbeats WHERE device=?", (agent,)).fetchone()
+            if (not heartbeat or llamaserver.json_object(heartbeat[1]).get("status") != "connected"
+                    or int(time.time()) - heartbeat[0] > 3900):
+                raise HTTPException(409, "llama-server is not currently reachable from the PC's agent")
+            meta = llamaserver.json_object(row[0])
+            status, model_id = meta.get("status"), meta.get("model_id")
+            if not isinstance(model_id, str) or not model_id:
+                raise HTTPException(409, "The llama-server model is not identified; rescan first")
+            if payload.action == "load" and status not in ("unloaded", "failed", "downloaded"):
+                raise HTTPException(409, f"This model can't be loaded now ({status})")
+            if payload.action == "unload" and status not in ("loaded", "loading", "sleeping"):
+                raise HTTPException(409, "This model isn't loaded")
+            return llamaserver.create_action(db, payload.device, payload.path, payload.action, model_id)
 
 class ConvertRequest(BaseModel):
     device: str = Field(min_length=1, max_length=100)
