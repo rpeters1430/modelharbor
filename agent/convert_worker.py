@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 from hash_cache import sha256_file
 from hash_worker import allowed_file
+from status import post_result
 
 SCRIPT = Path(__file__).with_name("convert_int8.py")
 HEADROOM = 2 * 1024**3
@@ -86,6 +87,6 @@ def process_convert(session, server, token, agent, roots, cfg):
         body.update(convert(job, roots, find_python(cfg, roots)))
     except (OSError, ValueError) as exc:
         body["error"] = str(exc)[:300]
-    session.post(base + job["id"] + "/result", headers=headers, json=body, timeout=30).raise_for_status()
+    post_result(session, base + job["id"] + "/result", headers, body)
     return True
 

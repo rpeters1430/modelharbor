@@ -47,3 +47,27 @@ def acquire_lock(path):
 
 def release_lock(path):
     Path(path).unlink(missing_ok=True)
+
+# Waits between attempts to report a job's result: about ten minutes in all, well inside the NAS's
+# 30-minute stale window, so a finished job is never handed out and run a second time.
+RESULT_RETRY_DELAYS = (5, 15, 30, 60, 120, 180, 240)
+
+def post_result(session, url, headers, body, delays=RESULT_RETRY_DELAYS, sleep=time.sleep):
+    """POST a finished job's result, retrying while the NAS is unreachable or busy.
+
+    A 4xx answer (such as 409: the job is no longer running for this agent) is final and raised at once."""
+    for attempt in range(len(delays) + 1):
+        try:
+            response = session.post(url, headers=headers, json=body, timeout=30)
+            response.raise_for_status()
+            return response
+        except requests.HTTPError as exc:
+            if exc.response is None or exc.response.status_code < 500:
+                raise
+            error = exc
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            error = exc
+        if attempt == len(delays):
+            raise error
+        LOG.warning("Reporting a job result failed (%s); retrying in %ss", error, delays[attempt])
+        sleep(delays[attempt])

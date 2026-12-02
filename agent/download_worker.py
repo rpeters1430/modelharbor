@@ -13,6 +13,7 @@ import llamaserver_scan
 import unsloth_scan
 from hash_worker import allowed_file
 from hash_cache import sha256_file
+from status import post_result
 from lemonade_scan import DEFAULT_URL as LEMONADE_URL, auth_headers as lemonade_headers
 from lmstudio_scan import auth_headers as lmstudio_headers
 
@@ -375,7 +376,7 @@ def process_one(session, server, token, agent, roots, ollama_url, lemonade_url=L
             result["sha256"], result["result_path"] = download_file(session, job, roots, report_progress)
     except (OSError, ValueError, requests.RequestException) as exc:
         result["error"] = str(exc)[:300]
-    session.post(base + job["id"] + "/result", headers=headers, json=result, timeout=30).raise_for_status()
+    post_result(session, base + job["id"] + "/result", headers, result)
     return True
 
 def delete_old(job, roots, hasher=sha256_file):
@@ -452,8 +453,7 @@ def process_delete(session, server, token, agent, roots, llamacpp_dir=None, llam
         restart_error = llamacpp_scan.restart(llamacpp_restart)
         if restart_error:
             llamacpp_scan.LOG.warning(restart_error)
-    session.post(base + job["id"] + "/result", headers=headers,
-                 json={"agent": agent, "error": error}, timeout=30).raise_for_status()
+    post_result(session, base + job["id"] + "/result", headers, {"agent": agent, "error": error})
     return True
 
 def process_cleanup(session, server, token, agent, roots):
@@ -469,6 +469,5 @@ def process_cleanup(session, server, token, agent, roots):
         delete_old(job, roots)
     except (OSError, ValueError) as exc:
         error = str(exc)[:300]
-    session.post(base + job["id"] + "/cleanup-result", headers=headers,
-                 json={"agent": agent, "error": error}, timeout=30).raise_for_status()
+    post_result(session, base + job["id"] + "/cleanup-result", headers, {"agent": agent, "error": error})
     return True

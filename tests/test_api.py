@@ -217,3 +217,17 @@ def test_separate_dashboard_agent_and_viewer_tokens(tmp_path, monkeypatch):
     assert client.get("/api/hash-jobs/next", headers=h("view"), params={"device": "pc"}).status_code == 403
     assert client.get("/api/models", headers=h("wrong")).status_code == 401
     assert client.get("/api/health").status_code == 200
+
+
+def test_database_uses_write_ahead_logging(tmp_path, monkeypatch):
+    import sqlite3
+    from backend.app import main
+    monkeypatch.setattr(main, "DB", tmp_path / "wal.sqlite3")
+    main.connect().close()
+    with sqlite3.connect(tmp_path / "wal.sqlite3") as db:
+        assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    monkeypatch.setenv("MODELHARBOR_SQLITE_WAL", "0")
+    monkeypatch.setattr(main, "DB", tmp_path / "rollback.sqlite3")
+    main.connect().close()
+    with sqlite3.connect(tmp_path / "rollback.sqlite3") as db:
+        assert db.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
