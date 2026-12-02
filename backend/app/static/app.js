@@ -485,6 +485,7 @@ function renderLlamaCpp(m){
  const box=$("runtime-box"),meta=m.runtime_meta||{},state=meta.status||"unknown",router=m.kind.startsWith("llamaserver/"),label=router?"llama-server":"llama.cpp";
  box.append(text("h3",label,"section-title"));
  box.append(text("p",router&&state==="unknown"?"llama-server reported a status this version does not know.":state==="unknown"?"The PC's agent couldn't reach llama-server on its last sync. Set llamacpp_url in its config to show load status and Load/Unload here.":"Status: "+(LLAMACPP_STATUS[state]||state)+" · model name "+(meta.model_id||m.name.replace(/\.gguf$/i,""))+(meta.source?" · from the server's "+({cache:"download cache",models_dir:"models folder",preset:"presets"})[meta.source]:"")+(meta.context_length?" · trained for up to "+ctxLabel(meta.context_length):""),"muted"));
+ if(meta.projector)box.append(text("p","Vision: loads with its projector "+meta.projector+" (--mmproj), which is deleted with the model.","muted"));
  if(state==="unknown"||readOnly||["downloading","incomplete"].includes(state))return;
  const status=text("p","","muted"),row=text("div","","runtime-action-row");
  const action=["loaded","loading","sleeping"].includes(state)?"unload":"load";

@@ -1,6 +1,7 @@
 """Hash only specifically requested, inventoried model files; never modify them."""
 import hashlib
 from pathlib import Path
+from status import post_result
 
 CHUNK = 4 * 1024 * 1024
 
@@ -51,7 +52,5 @@ def process_one(session, server, token, device, roots):
         result["sha256"]=hash_requested_model(job,roots)
     except (OSError,ValueError) as exc:
         result["error"]=str(exc)[:300]
-    response=session.post(server.rstrip("/")+"/api/hash-jobs/"+job["id"]+"/result",
-                          headers=headers,json=result,timeout=30)
-    response.raise_for_status()
+    post_result(session,server.rstrip("/")+"/api/hash-jobs/"+job["id"]+"/result",headers,result)
     return True

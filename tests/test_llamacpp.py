@@ -253,3 +253,19 @@ def test_deleting_a_model_deletes_its_projector(tmp_path, monkeypatch):
     download_worker.process_delete(session, "http://nas", "t", "pc", [], str(llama), [])
     assert session.results == [{"agent": "pc", "error": None}]
     assert sorted(p.name for p in llama.iterdir()) == ["mmproj-other.gguf"]
+
+
+def test_scan_keeps_projectors_out_of_the_model_list(tmp_path):
+    (tmp_path / "Qwen3-VL-8B-Q6_K.gguf").write_bytes(b"m")
+    (tmp_path / "mmproj-Qwen3-VL-8B-Q6_K.gguf").write_bytes(b"p")
+    (tmp_path / "gemma.gguf").write_bytes(b"g")
+    (tmp_path / "gemma.mmproj.gguf").write_bytes(b"p")
+    (tmp_path / "mmproj-F16.gguf").write_bytes(b"p")  # belongs to no model in the folder
+    records = llamacpp_scan.scan(tmp_path, "pc:llamacpp")
+    assert [r["name"] for r in records] == ["Qwen3-VL-8B-Q6_K.gguf", "gemma.gguf"]
+    assert records[0]["runtime_meta"] == {"projector": "mmproj-Qwen3-VL-8B-Q6_K.gguf"}
+    assert records[1]["runtime_meta"] == {"projector": "gemma.mmproj.gguf"}
+    session = RouterSession([{"id": "Qwen3-VL-8B-Q6_K", "status": {"value": "loaded"}}])
+    [vision, _] = llamacpp_scan.add_statuses(records, session, "http://127.0.0.1:8080")
+    assert vision["runtime_meta"] == {"projector": "mmproj-Qwen3-VL-8B-Q6_K.gguf",
+                                      "model_id": "Qwen3-VL-8B-Q6_K", "status": "loaded"}

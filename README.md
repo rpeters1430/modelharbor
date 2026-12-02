@@ -92,6 +92,10 @@ In **Dockhand**, use its pull/redeploy functionality on the ModelHarbor stack. I
 
 Generate each with `openssl rand -hex 32` and keep them different. Setting a dashboard token needs no change on the PCs; enter the new token in the dashboard's ⚙.
 
+### Database
+
+The SQLite database (`MODELHARBOR_DB`, default `/data/modelharbor.sqlite3`) uses write-ahead logging, so the agents' job polls aren't held up while the NAS writes source checks or an inventory. Keep `/data` on the NAS's own disk. If it is on a network share (NFS or SMB), set `MODELHARBOR_SQLITE_WAL=0`, because WAL doesn't work over a network file system.
+
 ### Security
 
 - Restrict port 8096 to your trusted LAN or Tailscale. Do not expose the dashboard directly to the public internet.

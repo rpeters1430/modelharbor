@@ -4,6 +4,8 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
 import modelharbor_agent as agent
 import download_worker
@@ -74,3 +76,42 @@ def test_a_long_download_does_not_block_hash_jobs(monkeypatch):
         release.set()
         worker.join(5)
     assert not worker.is_alive()
+
+
+def test_job_result_is_retried_while_the_nas_is_unreachable():
+    import requests
+    from status import post_result
+
+    class Answer:
+        def __init__(self, code):
+            self.status_code = code
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.HTTPError(f"HTTP {self.status_code}", response=self)
+
+    class Flaky:
+        def __init__(self, answers):
+            self.answers, self.calls = list(answers), 0
+        def post(self, *a, **k):
+            self.calls += 1
+            answer = self.answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return Answer(answer)
+
+    waits = []
+    session = Flaky([requests.ReadTimeout("read timed out"), 503, 200])
+    post_result(session, "http://nas/api/downloads/1/result", {}, {}, delays=(1, 2, 3), sleep=waits.append)
+    assert session.calls == 3 and waits == [1, 2]
+
+    # A 409 (the job is no longer running for this agent) is final: no retry.
+    session = Flaky([409])
+    with pytest.raises(requests.HTTPError):
+        post_result(session, "u", {}, {}, delays=(1, 2), sleep=waits.append)
+    assert session.calls == 1
+
+    # Still unreachable after every retry: the error reaches the lane, which logs it.
+    session = Flaky([requests.ConnectionError("refused")] * 3)
+    with pytest.raises(requests.ConnectionError):
+        post_result(session, "u", {}, {}, delays=(1, 2), sleep=lambda s: None)
+    assert session.calls == 3

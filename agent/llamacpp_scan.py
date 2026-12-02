@@ -81,17 +81,27 @@ def add_statuses(records, session, base_url):
     for record in records:
         mid = model_id(record["path"])
         status = found.get(mid, found.get(record["name"]))
-        record["runtime_meta"] = {"model_id": mid, "status": status or "unknown"}
+        record["runtime_meta"] = {**(record.get("runtime_meta") or {}), "model_id": mid, "status": status or "unknown"}
     return records
 
 
+def is_projector(name):
+    """A vision projector (mmproj-<id>.gguf or <id>.mmproj.gguf): loaded with a model via --mmproj, not a model."""
+    lower = name.lower()
+    return lower.startswith("mmproj") or lower.endswith(".mmproj.gguf")
+
+
 def scan(root: Path, device: str):
-    """GGUF files directly in the folder (subfolders are ignored, like llama-server does)."""
+    """GGUF models directly in the folder (subfolders are ignored, like llama-server does).
+    Vision projectors are not listed as models; a model's own projector is noted in its runtime_meta."""
     if not root.is_dir():
         raise ValueError(f"llama.cpp models folder does not exist: {root}")
+    files = [p for p in sorted(root.iterdir())
+             if p.suffix.lower() == ".gguf" and not p.is_symlink() and p.is_file()]
+    projectors = {p.name.lower(): p.name for p in files if is_projector(p.name)}
     found = []
-    for path in sorted(root.iterdir()):
-        if path.suffix.lower() != ".gguf" or path.is_symlink() or not path.is_file():
+    for path in files:
+        if is_projector(path.name):
             continue
         try:
             stat = path.stat()
@@ -100,6 +110,10 @@ def scan(root: Path, device: str):
         found.append({"device": device, "path": str(path), "name": path.name, "kind": "llamacpp/gguf",
                       "size_bytes": stat.st_size, "modified_ns": stat.st_mtime_ns,
                       "file_id": f"{stat.st_dev}:{stat.st_ino}" if stat.st_ino else None})
+        mid = model_id(path)
+        projector = projectors.get(f"mmproj-{mid}.gguf".lower()) or projectors.get(f"{mid}.mmproj.gguf".lower())
+        if projector:
+            found[-1]["runtime_meta"] = {"projector": projector}
     return found
 
 

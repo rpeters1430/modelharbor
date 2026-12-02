@@ -190,9 +190,22 @@ def connect():
     DB.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(DB, timeout=30)
     if DB not in _migrated:
+        _use_wal(db)
         _migrate(db)
         _migrated.add(DB)
     return db
+
+def _use_wal(db):
+    """Write-ahead logging: the agents' job polls and the dashboard keep reading while the source checks or an
+    inventory upload write. The setting is stored in the database file, so this runs once per process.
+    MODELHARBOR_SQLITE_WAL=0 keeps the old rollback journal, for a database on a network share (NFS or SMB),
+    where WAL's shared memory file does not work."""
+    if os.environ.get("MODELHARBOR_SQLITE_WAL", "1") == "0":
+        return
+    try:
+        db.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.OperationalError:  # another connection holds a lock; the next process start tries again
+        pass
 
 def _migrate(db):
     db.execute("""CREATE TABLE IF NOT EXISTS models (
