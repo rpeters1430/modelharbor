@@ -658,7 +658,7 @@ function newDownloadStatus(j){
  if(j.state==="running")return "Downloading "+fmt(j.bytes_done)+(j.size_bytes?" of "+fmt(j.size_bytes):"")+"…";
  if(j.state==="done"&&j.provider==="ollama")return "✓ In Ollama as "+j.file_name;
  if(j.state==="done"&&j.provider==="lemonade")return "✓ In Lemonade as "+j.file_name;
- if(j.state==="done"&&j.provider==="llamacpp")return "✓ Verified and in llama.cpp as "+j.file_name.replace(/\.gguf$/i,"");
+ if(j.state==="done"&&j.provider==="llamacpp")return /^mmproj-/i.test(j.file_name)?"✓ Verified; vision projector for "+j.file_name.replace(/^mmproj-|\.gguf$/gi,""):"✓ Verified and in llama.cpp as "+j.file_name.replace(/\.gguf$/i,"");
  if(j.state==="done"&&j.provider==="lmstudio")return "✓ Downloaded by LM Studio (not hash verified)";
  if(j.state==="done"&&j.provider==="unsloth")return "✓ Downloaded by Unsloth (not hash verified)";
  if(j.state==="done"&&j.provider.startsWith("lmstudio-"))return "✓ LM Studio "+j.provider.slice("lmstudio-".length)+" request finished";

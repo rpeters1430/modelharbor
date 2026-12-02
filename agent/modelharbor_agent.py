@@ -14,6 +14,7 @@ import lemonade_scan
 import lmstudio_scan
 import unsloth_scan
 import llamacpp_scan
+import llamaswap
 import llamaserver_scan
 from hash_worker import process_one
 from hash_cache import fill_hashes
@@ -100,6 +101,11 @@ def run_once(cfg, token, dry_run=False, reporter=None, lock=None):
         llamacpp = [] if not llama_dir else None
         if llama_dir:
             if Path(llama_dir).is_dir():
+                if cfg.get("llamaswap_config_dir") and not dry_run:
+                    try:  # a GGUF copied in by hand gets its llama-swap model file too
+                        llamaswap.sync_config(cfg)
+                    except (OSError, ValueError) as exc:
+                        LOG.warning("Could not update llama-swap model files: %s", exc)
                 llamacpp = llamacpp_scan.add_statuses(llamacpp_scan.scan(Path(llama_dir), device + ":llamacpp"), session,
                                                       cfg.get("llamacpp_url", llamacpp_scan.DEFAULT_URL))
             else:

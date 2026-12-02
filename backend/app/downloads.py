@@ -296,14 +296,41 @@ def create_lemonade(db, agent, repo, remote_path, size_bytes=None):
         (job_id, agent, agent + ":lemonade", checkpoint, name, size_bytes, now, now, source_ref))
     return dict(zip(FIELDS, db.execute(f"SELECT {','.join(FIELDS)} FROM download_jobs WHERE id=?", (job_id,)).fetchone()))
 
-def create_llamacpp(db, agent, repo, item):
+# Projector precision to fetch when a repository offers several: F16 is what llama.cpp's own repos ship.
+PROJECTOR_ORDER = ("f16", "bf16", "q8_0", "f32")
+
+def pick_projector(files):
+    """The repository's vision projector (mmproj-*.gguf) to download with a model, or None.
+    Prefers F16, then BF16, Q8_0, F32, then the smallest; only files with a published hash."""
+    found = [f for f in files if isinstance(f.get("path"), str) and f.get("sha256")
+             and PurePosixPath(f["path"]).suffix.lower() == ".gguf" and "mmproj" in PurePosixPath(f["path"]).stem.lower()]
+    def rank(f):
+        stem = PurePosixPath(f["path"]).stem.lower()
+        order = next((i for i, tag in enumerate(PROJECTOR_ORDER) if re.search(rf"(?<![a-z0-9]){tag}(?![a-z0-9])", stem)),
+                     len(PROJECTOR_ORDER))
+        return order, f.get("size_bytes") or 0, f["path"]
+    return min(found, key=rank) if found else None
+
+def projector_name(model_file_name):
+    """mmproj-<model id>.gguf: the name llama-swap's model files (agent/llamaswap.py) pair with the model."""
+    return "mmproj-" + model_file_name
+
+def create_llamacpp(db, agent, repo, item, files=None):
     """Queue a Hugging Face GGUF download into the PC's llama.cpp models folder.
 
     llama-server's router lists every .gguf in that folder under its file name, so the file
-    name is the model name apps use. Hash-verified like a ComfyUI download."""
+    name is the model name apps use. Hash-verified like a ComfyUI download.
+    When the repository has a vision projector, it is queued too (first, so it is there when the model
+    lands), saved as mmproj-<model file name> so it is paired with this model."""
     file_name = _single_gguf(item.get("path"), "llama.cpp").name
     if not SAFE_NAME.fullmatch(file_name) or not item.get("sha256"):
         raise HTTPException(422, "Unsafe file name or no published hash")
+    projector = pick_projector(files or [])
+    if projector and SAFE_NAME.fullmatch(projector_name(file_name)):
+        _queue_llamacpp_file(db, agent, repo, projector, projector_name(file_name))
+    return _queue_llamacpp_file(db, agent, repo, item, file_name)
+
+def _queue_llamacpp_file(db, agent, repo, item, file_name):
     source_ref = "llamacpp:" + file_name
     existing = db.execute(f"SELECT {','.join(FIELDS)} FROM download_jobs WHERE source_ref=? AND agent=? AND state IN (?,?)",
                           (source_ref, agent, *ACTIVE)).fetchone()

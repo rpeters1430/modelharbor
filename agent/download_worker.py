@@ -310,6 +310,10 @@ def download_llamacpp(session, job, models_dir, restart_command, report_progress
     if not models_dir:
         raise ValueError("llama.cpp is not set up on this PC: set llamacpp_models_dir in the agent's config")
     directory = Path(models_dir).resolve(strict=True)
+    existing = directory / (job.get("file_name") or "")
+    if (job.get("file_name", "").startswith("mmproj-") and job.get("expected_sha") and existing.is_file()
+            and not existing.is_symlink() and existing.parent == directory and sha256_file(existing) == job["expected_sha"]):
+        return job["expected_sha"], str(existing)  # this model's projector is already here (a re-download)
     sha, path = download_file(session, job, [], report_progress, directory=directory)
     error = llamacpp_scan.restart(restart_command)
     if error:  # the file is saved and verified; a manual restart makes it appear
@@ -407,6 +411,16 @@ def delete_files(job, roots, hasher=sha256_file):
             if side.is_file() and not side.is_symlink():
                 side.unlink()
 
+def delete_projectors(paths, llama_root):
+    """Delete mmproj-<model file> next to a deleted llama.cpp model: it was downloaded for that model only."""
+    for p in paths:
+        model = Path(p).resolve()
+        if model.parent != llama_root or model.name.lower().startswith("mmproj"):
+            continue
+        projector = llama_root / ("mmproj-" + model.name)
+        if projector.is_file() and not projector.is_symlink():
+            projector.unlink()
+
 def process_delete(session, server, token, agent, roots, llamacpp_dir=None, llamacpp_restart=None, unsloth_url="http://127.0.0.1:8888", unsloth_enabled=False,
                    llamaserver_url=llamaserver_scan.DEFAULT_URL, llamaserver_enabled=False):
     headers = {"X-ModelHarbor-Token": token}
@@ -429,6 +443,8 @@ def process_delete(session, server, token, agent, roots, llamacpp_dir=None, llam
             llamaserver_scan.delete(session, llamaserver_url, job.get("runtime_meta") or {})
         else:
             delete_files(job, list(roots) + ([str(llama_root)] if llama_root else []))
+            if llama_root:
+                delete_projectors(job["paths"], llama_root)
     except (OSError, ValueError, requests.RequestException) as exc:
         error = str(exc)[:300]
     # llama-server only reads its folder at start, so it would keep offering the deleted model.
