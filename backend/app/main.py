@@ -927,7 +927,7 @@ def new_download(payload: NewDownload, x_modelharbor_token: str | None = Header(
             with db:
                 if payload.provider == "llamacpp":
                     item = next(f for f in files if f["path"] == payload.remote_path)
-                    return downloads.create_llamacpp(db, payload.agent, repo, item)
+                    return downloads.create_llamacpp(db, payload.agent, repo, item, files)
                 if payload.provider == "llamaserver":
                     return llamaserver.create_download(db, payload.agent, repo, payload.remote_path, files)
                 if payload.provider == "lemonade":

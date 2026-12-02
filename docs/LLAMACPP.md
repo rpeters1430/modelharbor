@@ -29,7 +29,7 @@ The agent:
 2. checks it against the SHA-256 that Hugging Face publishes, and deletes it if the hash doesn't match,
 3. runs `llamacpp_restart_command`, so llama-server lists the new model.
 
-Only single-file GGUF models can be downloaded. Split models (`-00001-of-00003.gguf`) and vision projector files (`mmproj-*.gguf`) are refused, because llama-server needs extra setup for them. If a repository has two files with the same name in different folders, pick a repository without duplicates, since the file name is the model's name.
+Only single-file GGUF models can be downloaded. Split models (`-00001-of-00003.gguf`) are refused, because llama-server needs extra setup for them. You can't pick a vision projector (`mmproj-*.gguf`) on its own. Instead, when you download a model from a repository that has one, the projector is downloaded too and saved as `mmproj-<model file name>` (for `Qwen3-VL-8B-Q6_K.gguf`, `mmproj-Qwen3-VL-8B-Q6_K.gguf`). If the repository has several projectors, the F16 one is used, then BF16, Q8_0, F32, then the smallest. With llama-swap, the projector is added to the model's file with `--mmproj`, so the model can see images. Deleting the model from the dashboard deletes its projector too. If a repository has two files with the same name in different folders, pick a repository without duplicates, since the file name is the model's name.
 
 A pasted link to a language model (a Hugging Face repository whose pipeline is text generation, or one with only GGUF files and nothing marking it as an image or video model) is shown as **Language model**. It is offered only to the LLM servers on the PC, never a ComfyUI folder such as `checkpoints`, and it has no base-model warning. If the PC has no LLM server, the card says so instead of offering a download. The NAS also refuses any Hugging Face or ModelScope GGUF saved into `checkpoints`, because ComfyUI's checkpoint loader can't read GGUF; ComfyUI-GGUF diffusion models go in `diffusion_models`.
 
@@ -59,6 +59,28 @@ When **Save into** is an LLM server, each GGUF file shows which server it suits 
 - **⇄ Runs well in both**: everything else, such as `BF16`, `F16` or `MXFP4`.
 
 When Ollama is the destination and a file is optimized for llama.cpp, the hint suggests saving it into llama.cpp instead, and Ollama's recommended file skips llama.cpp-tuned quants when another one fits. This is advice from the file name, size and the PC's GPU, not a benchmark.
+
+## Use llama-swap instead of router mode
+
+[llama-swap](https://github.com/mostlygeek/llama-swap) starts `llama-server` on demand for whichever model a request names, with each model's own command-line flags (context size, KV-cache type, projector, GPU). The agent can write one llama-swap model file per GGUF in the models folder:
+
+```json
+"llamacpp_models_dir": "/home/me/AI/llm-models",
+"llamacpp_url": "http://127.0.0.1:9292",
+"llamacpp_restart_command": ["/home/me/modelharbor/agent/.venv/bin/python", "/home/me/modelharbor/agent/llamaswap.py"],
+"llamaswap_config_dir": "/home/me/.config/llama-swap/models.d",
+"llamaswap_args": ["-dev", "Vulkan0", "-c", "32768", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--jinja"],
+"llamaswap_ttl": 900
+```
+
+Start llama-swap with `-config-dir <llamaswap_config_dir> -watch-config` (optionally also `-config <file>` for global settings). Then:
+
+- Each model gets `<model id>.yaml` in `llamaswap_config_dir`, where the id is the file name without `.gguf`. The `cmd` is `llama-server --port ${PORT} -m <file>` plus `llamaswap_args` (default `-c 32768 -fa on --jinja`); `ttl` unloads an idle model after that many seconds. A projector named `mmproj-<model id>.gguf` is added with `--mmproj`. For a split model, only the first part is used, and the `-00001-of-0000N` suffix is left out of the id.
+- The files are written when the agent syncs and when `llamacpp_restart_command` runs after a download or delete (that command is `llamaswap.py`). llama-swap reloads within a few seconds, so no restart is needed.
+- Edit a file by hand to tune a model, and the agent never touches it again. A file still exactly as the agent wrote it is refreshed when it falls out of date, such as when the model's projector arrives after the model, or `llamaswap_args` changes. When a model's GGUF is deleted, its file is removed only if it is still exactly what the agent wrote. A file you edited is kept for you to delete.
+- With `llamacpp_url` pointing at llama-swap, the dashboard shows which models are loaded. **Load** sends a request to the model's server, which starts it, and **Unload** calls llama-swap's `/api/models/unload/<model>`.
+
+Run `python agent/llamaswap.py` to write the files by hand.
 
 ## Connect to a llama-server in router mode
 

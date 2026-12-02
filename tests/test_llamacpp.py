@@ -144,6 +144,8 @@ class RouterSession:
     def __init__(self, models=None, post_status=200, post_body=None):
         self.models, self.post_status, self.post_body, self.posts = models or [], post_status, post_body, []
     def get(self, url, **kwargs):
+        if url == "http://127.0.0.1:8080/running":  # llama-swap only
+            return RouterResponse({"error": "not found"}, 404)
         assert url == "http://127.0.0.1:8080/models"
         return RouterResponse({"data": self.models})
     def post(self, url, json=None, **kwargs):
@@ -206,3 +208,48 @@ def test_load_and_unload_jobs_through_the_api(tmp_path, monkeypatch):
         {**model, "runtime_meta": {"model_id": "qwen", "status": "unknown"}}]})
     res = client.post("/api/llamacpp/actions", headers=headers, json={**body, "path": "/m/qwen.gguf"})
     assert res.status_code == 409 and "llamacpp_url" in res.json()["detail"]
+
+
+PROJ_SHA = hashlib.sha256(b"projector").hexdigest()
+
+
+def test_vision_model_download_queues_its_projector_first(db):
+    files = [REPO_FILE,
+             {"path": "mmproj-model-f32.gguf", "size_bytes": 9, "sha256": "a" * 64},
+             {"path": "mmproj-model-F16.gguf", "size_bytes": 5, "sha256": PROJ_SHA},
+             {"path": "mmproj-model-Q8_0.gguf", "size_bytes": 3, "sha256": "b" * 64},
+             {"path": "mmproj-nohash-f16.gguf", "size_bytes": 1}]
+    job = downloads.create_llamacpp(db, "pc", "o/r", REPO_FILE, files)
+    assert job["file_name"] == "gpt-oss-20b-MXFP4.gguf"
+    projector = downloads.claim(db, "pc")
+    assert (projector["file_name"], projector["expected_sha"]) == ("mmproj-gpt-oss-20b-MXFP4.gguf", PROJ_SHA)
+    assert projector["url"].endswith("/resolve/main/mmproj-model-F16.gguf")
+    assert downloads.claim(db, "pc")["id"] == job["id"]
+    # Asking again does not queue a second projector or model.
+    downloads.create_llamacpp(db, "pc", "o/r", REPO_FILE, files)
+    assert downloads.claim(db, "pc") is None
+    assert downloads.pick_projector([REPO_FILE]) is None
+
+
+def test_agent_reuses_a_projector_already_in_the_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(llamacpp_scan, "restart", lambda command: None)
+    (tmp_path / "mmproj-m.gguf").write_bytes(b"projector")
+    job = {"url": "https://huggingface.co/o/r/resolve/main/mmproj-F16.gguf", "file_name": "mmproj-m.gguf",
+           "size_bytes": 9, "expected_sha": PROJ_SHA}
+    assert download_worker.download_llamacpp(None, job, str(tmp_path), [], lambda d: None) == (
+        PROJ_SHA, str(tmp_path / "mmproj-m.gguf"))
+    (tmp_path / "mmproj-m.gguf").write_bytes(b"different")
+    with pytest.raises(ValueError, match="already exists"):  # a different file is never overwritten
+        download_worker.download_llamacpp(FakeSession(FakeResponse(b"projector")), job, str(tmp_path), [], lambda d: None)
+
+
+def test_deleting_a_model_deletes_its_projector(tmp_path, monkeypatch):
+    monkeypatch.setattr(llamacpp_scan, "restart", lambda command: None)
+    llama = tmp_path / "llama"
+    llama.mkdir()
+    for name in ("m.gguf", "mmproj-m.gguf", "mmproj-other.gguf"):
+        (llama / name).write_bytes(BODY)
+    session = DeleteSession({"id": "1", "paths": [str(llama / "m.gguf")], "sha256": SHA})
+    download_worker.process_delete(session, "http://nas", "t", "pc", [], str(llama), [])
+    assert session.results == [{"agent": "pc", "error": None}]
+    assert sorted(p.name for p in llama.iterdir()) == ["mmproj-other.gguf"]

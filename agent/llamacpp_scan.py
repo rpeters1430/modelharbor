@@ -1,4 +1,4 @@
-"""Read-only scan of a llama.cpp models folder (llama-server --models-dir), plus its restart hook.
+"""Read-only scan of a llama.cpp models folder (llama-server --models-dir or llama-swap), plus its restart hook.
 
 llama-server's router mode offers every .gguf file in that folder under its file name, and only
 reads the folder when it starts, so the agent restarts it after adding or deleting a model."""
@@ -6,6 +6,7 @@ import logging
 import os
 import subprocess
 from pathlib import Path
+from urllib.parse import quote
 
 LOG = logging.getLogger("modelharbor.llamacpp")
 DEFAULT_RESTART = ["docker", "restart", "llama-cpp"]
@@ -26,8 +27,33 @@ def model_id(path):
     return name[:-5] if name.lower().endswith(".gguf") else name
 
 
+# llama-swap's process states (GET /running) in the router's words.
+SWAP_STATES = {"ready": "loaded", "starting": "loading", "stopping": "unloaded", "stopped": "unloaded"}
+
+
+def swap_running(session, base_url):
+    """{model id: state} when base_url is llama-swap, else None (llama-server has no /running)."""
+    try:
+        response = session.get(base_url.rstrip("/") + "/running", headers=auth_headers(), timeout=10)
+        body = response.json() if response.status_code == 200 else None
+    except ValueError:
+        return None
+    if not isinstance(body, dict) or not isinstance(body.get("running"), list):
+        return None
+    return {item["model"]: SWAP_STATES.get(item.get("state"), "loading") for item in body["running"]
+            if isinstance(item, dict) and isinstance(item.get("model"), str)}
+
+
 def statuses(session, base_url):
-    """{model id or file name: "loaded" | "unloaded" | ...} from llama-server's router (GET /models)."""
+    """{model id or file name: "loaded" | "unloaded" | ...} from llama-swap (GET /v1/models and /running),
+    or from llama-server's router (GET /models)."""
+    running = swap_running(session, base_url)
+    if running is not None:
+        response = session.get(base_url.rstrip("/") + "/v1/models", headers=auth_headers(), timeout=10)
+        response.raise_for_status()
+        found = {item["id"]: "unloaded" for item in (response.json() or {}).get("data") or []
+                 if isinstance(item, dict) and isinstance(item.get("id"), str)}
+        return {**found, **running}
     response = session.get(base_url.rstrip("/") + "/models", headers=auth_headers(), timeout=10)
     response.raise_for_status()
     found = {}
@@ -81,6 +107,8 @@ def action(session, base_url, which, mid):
     """Ask llama-server's router to load or unload a model (POST /models/load or /models/unload)."""
     if which not in ("load", "unload") or not mid:
         raise ValueError("Unsupported llama.cpp action")
+    if swap_running(session, base_url) is not None:
+        return swap_action(session, base_url, which, mid)
     response = session.post(base_url.rstrip("/") + "/models/" + which, json={"model": mid},
                             headers=auth_headers(), timeout=(10, 600))  # loading a big model takes a while
     if response.status_code >= 400:
@@ -93,6 +121,17 @@ def action(session, base_url, which, mid):
     body = response.json() if response.content else {}
     if isinstance(body, dict) and body.get("success") is False:
         raise ValueError(f"llama-server could not {which} {mid}")
+
+
+def swap_action(session, base_url, which, mid):
+    """llama-swap has no load call: any request for a model starts it, so ask its server for /health."""
+    base, quoted = base_url.rstrip("/"), quote(mid, safe="")
+    if which == "load":
+        response = session.get(f"{base}/upstream/{quoted}/health", headers=auth_headers(), timeout=(10, 600))
+    else:
+        response = session.post(f"{base}/api/models/unload/{quoted}", headers=auth_headers(), timeout=(10, 120))
+    if response.status_code >= 400:
+        raise ValueError(f"llama-swap could not {which} {mid}: HTTP {response.status_code}")
 
 
 def restart(command, run=subprocess.run):
