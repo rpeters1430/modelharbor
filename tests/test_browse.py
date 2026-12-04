@@ -94,6 +94,8 @@ def test_family_folders_follow_the_base_model():
     assert browse.folder_for("Checkpoint", "UNet", "Krea 2 Turbo") == "diffusion_models/Krea2"
     assert browse.folder_for("LORA", None, "Flux.1 Krea") == "loras/Flux"
     assert browse.folder_for("LORA", None, "Pony V7") == "loras/PonyV7"
+    assert browse.folder_for("Checkpoint", "Model", "MOSS Image") == "checkpoints/MOSS"
+    assert browse.folder_for("Checkpoint", "Diffusion Model", "MOSS Image") == "diffusion_models/MOSS"
     assert browse.folder_for("Checkpoint", "VAE", "SDXL 1.0") == "vae"  # no family folders for VAEs
     assert browse.folder_for("LORA", None, "Other") == browse.folder_for("LORA", None, None) == "loras"
     assert browse.valid_folder("loras/SDXL") and browse.valid_folder("vae")
@@ -149,3 +151,9 @@ def test_agent_saves_new_download_in_target_folder(tmp_path):
     for bad in ("loras/..", "loras/a/b", "vae2/SDXL"):
         with pytest.raises(ValueError):
             download_file(FakeSession(), {**job, "target_folder": bad, "file_name": "y.safetensors"}, [str(tmp_path)], lambda d: None)
+
+def test_civitai_base_model_filter_offers_moss():
+    # Civitai names the base model "MOSS Image"; without the option MOSS checkpoints can't be filtered for.
+    html = (Path(__file__).resolve().parents[1] / "backend/app/static/index.html").read_text(encoding="utf-8")
+    base = html[html.index('id="browse-base"'):]
+    assert "<option>MOSS Image</option>" in base[:base.index("</select>")]
