@@ -67,11 +67,16 @@ def request(db, device, path, delete_source=False):
     active = db.execute(f"""SELECT {','.join(FIELDS)} FROM convert_jobs WHERE device=? AND sha256=?
         AND state IN ('queued','running')""", (device, sha)).fetchone()
     if active:
-        # Ticking "delete the original" on a job that has not started yet still counts.
-        if delete_source and active[FIELDS.index("state")] == "queued":
-            db.execute("UPDATE convert_jobs SET delete_source=1 WHERE id=?", (active[0],))
-            return get(db, active[0])
-        return dict(zip(FIELDS, active))
+        job = dict(zip(FIELDS, active))
+        if delete_source and not job["delete_source"]:
+            # The job is found by content, so it may be for an identical file elsewhere: never delete that one.
+            if job["path"] != path:
+                raise HTTPException(409, "An identical file is already being converted; wait for it to finish")
+            # Ticking "delete the original" on a job that has not started yet still counts.
+            if job["state"] == "queued":
+                db.execute("UPDATE convert_jobs SET delete_source=1 WHERE id=?", (job["id"],))
+                return get(db, job["id"])
+        return job
     now, job_id = int(time.time()), uuid.uuid4().hex
     db.execute("""INSERT INTO convert_jobs (id,agent,device,path,sha256,state,created_at,updated_at,delete_source)
         VALUES (?,?,?,?,?,'queued',?,?,?)""", (job_id, device.removesuffix(":comfyui"), device, path, sha, now, now,
@@ -96,18 +101,22 @@ def claim(db, agent):
     return {"id": row[0], "path": row[1], "sha256": row[2], "delete_source": bool(row[3])}
 
 
-def inherit_source(db, source_sha, device, path, sha, size, modified_ns):
+def inherit_source(db, source_sha, device, path, sha, size, modified_ns, source_path=None):
     """Give the converted file the source's Civitai or Hugging Face identity, marked as not the same file."""
     columns = [r[1] for r in db.execute("PRAGMA table_info(civitai_files)") if r[1] not in ("sha256", "verified")]
     db.execute(f"""INSERT OR REPLACE INTO civitai_files (sha256,verified,{','.join(columns)})
         SELECT ?,0,{','.join(columns)} FROM civitai_files WHERE sha256=? AND found=1""", (sha, source_sha))
-    # Hugging Face links are per path, matched by size and time once the scan sees the new file.
+    # Hugging Face links are per path, matched by size and time once the scan sees the new file. The source's own link
+    # comes first: it outlives the source's inventory row, which a scan may already have dropped if the source was deleted.
     columns = [r[1] for r in db.execute("PRAGMA table_info(selected_matches)")
                if r[1] not in ("device", "path", "local_size", "local_modified_ns", "selected_at")]
     db.execute(f"""INSERT OR REPLACE INTO selected_matches (device,path,local_size,local_modified_ns,selected_at,{','.join(columns)})
         SELECT ?,?,?,?,?,{','.join(columns)} FROM selected_matches s
-        WHERE s.rowid=(SELECT s2.rowid FROM selected_matches s2 JOIN models m ON s2.device=m.device AND s2.path=m.path
-                       WHERE m.sha256=? LIMIT 1)""", (device, path, size, modified_ns, int(time.time()), source_sha))
+        WHERE s.rowid=COALESCE(
+            (SELECT rowid FROM selected_matches WHERE device=? AND path=?),
+            (SELECT s2.rowid FROM selected_matches s2 JOIN models m ON s2.device=m.device AND s2.path=m.path
+             WHERE m.sha256=? LIMIT 1))""",
+               (device, path, size, modified_ns, int(time.time()), device, source_path, source_sha))
 
 
 def finish(db, job_id, agent, error, result=None, source_deleted=False, source_error=None):
@@ -124,9 +133,8 @@ def finish(db, job_id, agent, error, result=None, source_deleted=False, source_e
     db.execute("""UPDATE convert_jobs SET state='done',error=NULL,result_path=?,result_sha=?,result_size=?,updated_at=?,
         source_deleted=?,source_error=? WHERE id=?""", (result["path"], result["sha256"], result["size_bytes"], now,
                                                       int(deleted), str(source_error)[:300] if source_error else None, job_id))
-    # Before the source's inventory row goes: a Hugging Face link is found through it.
     inherit_source(db, job["sha256"], job["device"], result["path"], result["sha256"], result["size_bytes"],
-                   result["modified_ns"])
+                   result["modified_ns"], job["path"])
     if deleted:
         db.execute("DELETE FROM models WHERE device=? AND path=?", (job["device"], job["path"]))
     _request_scan(db, agent)

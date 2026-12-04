@@ -81,8 +81,13 @@ def delete_source(job, result, roots, hasher=sha256_file):
     target = allowed_file(result["path"], roots)
     if not target.is_file() or target.stat().st_size != result["size_bytes"] or hasher(target) != result["sha256"]:
         raise ValueError("The converted copy did not match what was just written; the original was kept")
-    # The conversion can take minutes; something else may have replaced the source meanwhile.
-    if hasher(source) != job["sha256"]:
+    # The conversion can take minutes; something else may have replaced the source meanwhile. A swap during the hash
+    # itself would still hash the old file through the open handle, so the path's identity is checked around it.
+    def identity():
+        st = source.stat()
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+    before = identity()
+    if hasher(source) != job["sha256"] or identity() != before:
         raise ValueError("The original changed during the conversion; it was kept")
     source.unlink()
 

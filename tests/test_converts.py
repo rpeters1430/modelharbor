@@ -234,3 +234,46 @@ def test_agent_reports_whether_it_deleted_the_original(tmp_path, monkeypatch):
     monkeypatch.setattr(convert_worker, "convert", lambda *a, **k: (_ for _ in ()).throw(ValueError("too much precision")))
     process_convert(Session(), "http://nas", "t", "pc", [str(models)], {})
     assert posted[-1]["error"] and "source_deleted" not in posted[-1] and source.exists()
+
+
+def test_delete_never_applies_to_an_identical_file_elsewhere(db):
+    a, b = "C:/m/diffusion_models/a_bf16.safetensors", "C:/m/diffusion_models/copy/a_bf16.safetensors"
+    db.executemany("INSERT INTO models VALUES ('pc:comfyui',?,'a_bf16.safetensors','diffusion',24,1,NULL,?)",
+                   [(a, SRC), (b, SRC)])
+    job = converts.request(db, "pc:comfyui", a)
+    with pytest.raises(HTTPException) as err:
+        converts.request(db, "pc:comfyui", b, delete_source=True)
+    assert err.value.status_code == 409 and not converts.get(db, job["id"])["delete_source"]
+    assert converts.request(db, "pc:comfyui", b)["id"] == job["id"]  # without deleting, it is the same conversion
+
+
+def test_hugging_face_link_survives_the_source_row_being_dropped(db):
+    path = "C:/m/k_bf16.safetensors"
+    db.execute("INSERT INTO models VALUES ('pc:comfyui',?,'k_bf16.safetensors','diffusion',24,1,NULL,?)", (path, SRC))
+    db.execute("""INSERT INTO selected_matches (device,path,repository,remote_path,sha256,local_size,local_modified_ns,
+        selected_at,latest_sha,base_model) VALUES ('pc:comfyui',?,'krea/krea-2','k.safetensors',?,24,1,1,?,'Krea 2')""",
+               (path, SRC, SRC))
+    job = converts.request(db, "pc:comfyui", path, delete_source=True)
+    converts.claim(db, "pc")
+    db.execute("DELETE FROM models WHERE path=?", (path,))  # a scan ran after the agent deleted the source
+    new = "C:/m/k_int8_convrot.safetensors"
+    converts.finish(db, job["id"], "pc", None, {"path": new, "sha256": NEW, "size_bytes": 12, "modified_ns": 5},
+                    source_deleted=True)
+    assert db.execute("SELECT repository FROM selected_matches WHERE path=?", (new,)).fetchone() == ("krea/krea-2",)
+
+
+def test_agent_keeps_an_original_swapped_while_it_was_hashed(tmp_path):
+    models, source, target, job, result = _converted(tmp_path)
+    real = hashlib.sha256(b"weights").hexdigest()
+
+    def swapping_hasher(path):
+        if Path(path) == source:
+            replacement = source.with_name("swap.tmp")
+            replacement.write_bytes(b"something else")
+            replacement.replace(source)  # atomic swap; the open handle would still read the old bytes
+            return real
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+    with pytest.raises(ValueError, match="original changed"):
+        delete_source(job, result, [str(models)], hasher=swapping_hasher)
+    assert source.read_bytes() == b"something else"

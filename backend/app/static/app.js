@@ -1285,6 +1285,8 @@ async function loadConverts(){
  // The PC rescans and hashes the new file before it shows in the library.
  if(!first&&converts.filter(j=>j.state==="done").length>before)setTimeout(refresh,60000);
 }
+// Ticked "delete the original" boxes, kept across the list's re-renders while conversions are polled.
+const deleteAfterConvert=new Set();
 function renderConvert(){
  const hw=agents.filter(a=>a.hardware&&a.hardware.vram_bytes).map(a=>a.device+": "+(a.hardware.gpu||"GPU")+" · "+(a.hardware.vram_bytes/GiB).toFixed(0)+" GB VRAM");
  $("convert-hw").textContent=hw.join(" · ")||"Waiting for the PC agent to report its GPU.";
@@ -1296,7 +1298,9 @@ function renderConvert(){
   const fitNote=!vram?"":!tooBig(m)?"already fits in your VRAM; converting saves disk space and loads faster":
    after<=vram-2*GiB?"fits in your VRAM after converting":"still bigger than your VRAM, but less to offload";
   info.append(text("div",m.name,"model-name"),text("div",m.kind+" · "+fmt(m.size_bytes)+" → about "+fmt(after)+(fitNote?" · "+fitNote:""),"model-sub"));
-  const toggle=text("label","","duplicate-toggle convert-delete"),check=document.createElement("input");check.type="checkbox";
+  const key=m.device+"\n"+m.path,toggle=text("label","","duplicate-toggle convert-delete"),check=document.createElement("input");
+  check.type="checkbox";check.checked=deleteAfterConvert.has(key);
+  check.addEventListener("change",()=>{if(check.checked)deleteAfterConvert.add(key);else deleteAfterConvert.delete(key);});
   toggle.append(check," Delete the original after a verified conversion (frees "+fmt(m.size_bytes)+")");
   const b=text("button","Convert","primary");b.type="button";
   b.addEventListener("click",async()=>{
@@ -1305,7 +1309,7 @@ function renderConvert(){
     (del?"The original is then PERMANENTLY DELETED, but only if the converted copy read back correctly and the original's SHA-256 still matches. If any check fails, the original is kept. This cannot be undone.":"The original is not changed.");
    if(!confirm(msg))return;
    b.disabled=check.disabled=true;
-   try{await apiRequest("/api/converts","POST",{device:m.device,path:m.path,delete_source:del});await loadConverts();}catch(err){showNotice("Conversion not started: "+err.message);b.disabled=check.disabled=false;}
+   try{await apiRequest("/api/converts","POST",{device:m.device,path:m.path,delete_source:del});deleteAfterConvert.delete(key);await loadConverts();}catch(err){showNotice("Conversion not started: "+err.message);b.disabled=check.disabled=false;}
   });
   row.append(text("span","⇣","glyph"),info,b,toggle);list.append(row);
  });
