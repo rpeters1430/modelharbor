@@ -23,13 +23,14 @@ The dashboard's **Devices** tab shows each PC's live state: scanning folders, ha
 
 The background task works on four lanes at once: scan requests, deletes and cleanups; hash checks; downloads; and int8 conversions. A long download or conversion doesn't hold up the rest, so **Scan now** and deletes still start within about 20 seconds. Each lane runs its own jobs one after another, and when a lane finishes a job it starts the next queued one right away.
 
-## Converting models that do not fit the GPU
+## Converting models to int8
 
-The dashboard's **Convert** tab lists 16- and 32-bit diffusion models and text encoders that are bigger than the PC's VRAM (less 2 GB for ComfyUI's working memory). **Convert** asks the background task to write a copy in ComfyUI's `int8_convrot` format next to the original, named `<name>_int8_convrot.safetensors` (a `bf16`/`fp16`/`fp32` in the name is replaced). It is about half the size and loads in ComfyUI like any model.
+The dashboard's **Convert** tab lists every 16- and 32-bit diffusion model and text encoder. The ones bigger than the PC's VRAM (less 2 GB for ComfyUI's working memory) come first; converting a model that already fits still halves its disk use. **Convert** asks the background task to write a copy in ComfyUI's `int8_convrot` format next to the original, named `<name>_int8_convrot.safetensors` (a `bf16`/`fp16`/`fp32` in the name is replaced). It is about half the size and loads in ComfyUI like any model.
 
 - The conversion runs `agent/convert_int8.py` with **ComfyUI's own Python**, which already has torch, safetensors and ComfyUI's quantizer (`comfy_kitchen`). The agent finds ComfyUI Desktop's and the portable build's Python on its own; otherwise set `"convert_python": "C:\path\to\ComfyUI\.venv\Scripts\python.exe"` in `agent.json`. `"converts_enabled": false` turns conversions off.
 - Only linear weights inside the transformer blocks are quantized; embeddings, heads and norms keep their precision, as in the official `int8_convrot` releases. Every layer is checked after quantizing, and the model is left alone if any layer loses more than 5% precision.
 - The original is re-hashed first and never changed. The copy inherits the original's Civitai or Hugging Face link, so its family, trigger words and update alerts carry over. When you are happy with it, **Delete original** frees the space.
+- Or tick **Delete the original after a verified conversion** before you press **Convert**. Once the copy is written, the agent checks that it read back correctly and still matches its size and SHA-256, and re-hashes the original to make sure nothing replaced it during the conversion. Only then does it delete the original. If any check fails, the original is kept and the Conversions list says why.
 - It runs at low priority on the CPU, so ComfyUI stays usable; a 12B model takes a few minutes and needs free RAM of about the model's size. The background task does not pick up other jobs (downloads, deletes) until it finishes.
 
 Files you converted yourself (named `…_int8_convrot`, `…_fp8`, etc.) are not on any site byte for byte, so they are not matched automatically. Open one in the Library: ModelHarbor searches Civitai for the model it was made from and offers **Looks like your conversion of this file**, which links it in one tap (shown as linked by hand, not as a verified match).
