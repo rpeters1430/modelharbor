@@ -3,3 +3,5 @@ uvicorn>=0.30,<1
 pydantic>=2,<3
 
 cryptography>=51,<52
+# opentelemetry-api 1.46 changed get_logger(), which breaks FastAPI telemetry on every request.
+opentelemetry-api<1.46
