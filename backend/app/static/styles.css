@@ -176,3 +176,4 @@
 @media(max-width:640px){#browse-list .repo-discovery-hero{min-height:105px}#browse-list .repo-file-panel{padding:12px}}
 
 #browse-list .repo-gguf-notice{padding:9px 10px;margin-top:8px;border-radius:9px;background:#283b55;color:#c8d9f4;font-size:12px;line-height:1.5}
+.convert-delete{flex-basis:100%;margin-left:51px}@media(max-width:750px){.convert-delete{margin-left:0}}

@@ -1,4 +1,5 @@
-"""Run dashboard-approved int8_convrot conversions with ComfyUI's own Python. The source file is never changed."""
+"""Run dashboard-approved int8_convrot conversions with ComfyUI's own Python. The source file is never changed while
+converting; it is deleted afterwards only if the user asked, and only once the converted copy has been verified."""
 import os
 import re
 import shutil
@@ -74,6 +75,23 @@ def convert(job, roots, python, hasher=sha256_file, run=subprocess.run):
     return {"path": path, "sha256": hasher(target), "size_bytes": stat.st_size, "modified_ns": stat.st_mtime_ns}
 
 
+def delete_source(job, result, roots, hasher=sha256_file):
+    """Delete the original after a verified conversion. Raises ValueError, and keeps the original, if a check fails."""
+    source = allowed_file(job["path"], roots)
+    target = allowed_file(result["path"], roots)
+    if not target.is_file() or target.stat().st_size != result["size_bytes"] or hasher(target) != result["sha256"]:
+        raise ValueError("The converted copy did not match what was just written; the original was kept")
+    # The conversion can take minutes; something else may have replaced the source meanwhile. A swap during the hash
+    # itself would still hash the old file through the open handle, so the path's identity is checked around it.
+    def identity():
+        st = source.stat()
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+    before = identity()
+    if hasher(source) != job["sha256"] or identity() != before:
+        raise ValueError("The original changed during the conversion; it was kept")
+    source.unlink()
+
+
 def process_convert(session, server, token, agent, roots, cfg):
     headers = {"X-ModelHarbor-Token": token}
     base = server.rstrip("/") + "/api/converts/"
@@ -87,6 +105,12 @@ def process_convert(session, server, token, agent, roots, cfg):
         body.update(convert(job, roots, find_python(cfg, roots)))
     except (OSError, ValueError) as exc:
         body["error"] = str(exc)[:300]
+    if not body["error"] and job.get("delete_source"):
+        try:
+            delete_source(job, body, roots)
+            body["source_deleted"] = True
+        except (OSError, ValueError) as exc:
+            body["source_error"] = str(exc)[:300]
     post_result(session, base + job["id"] + "/result", headers, body)
     return True
 

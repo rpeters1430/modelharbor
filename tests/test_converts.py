@@ -11,7 +11,7 @@ from backend.app.hash_matches import ensure_tables as ensure_hash_tables
 from backend.app.sources import _verdict, annotate, ensure_tables as ensure_source_tables
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
-from convert_worker import convert, target_name
+from convert_worker import convert, delete_source, process_convert, target_name
 
 SRC, NEW = "a" * 64, "b" * 64
 
@@ -43,7 +43,7 @@ def test_conversion_inherits_the_source_identity(db):
             converts.request(db, "pc:comfyui", bad)
     job = converts.request(db, "pc:comfyui", path)
     assert job["agent"] == "pc" and converts.request(db, "pc:comfyui", path)["id"] == job["id"]  # no duplicate
-    assert converts.claim(db, "pc") == {"id": job["id"], "path": path, "sha256": SRC} and converts.claim(db, "pc") is None
+    assert converts.claim(db, "pc") == {"id": job["id"], "path": path, "sha256": SRC, "delete_source": False} and converts.claim(db, "pc") is None
     with pytest.raises(HTTPException):
         converts.finish(db, job["id"], "other-pc", None)
     new_path = path.replace("bf16", "int8_convrot")
@@ -138,3 +138,142 @@ def test_conversion_cut_off_by_a_restart_can_be_retried(db):
     assert converts.claim(db, "pc") is None
     assert converts.get(db, job["id"])["state"] == "failed"
     assert converts.request(db, "pc:comfyui", path)["state"] == "queued"
+
+
+def test_delete_source_is_recorded_and_removes_the_inventory_row(db):
+    path = "C:/m/diffusion_models/moss_bf16.safetensors"
+    db.execute("INSERT INTO models VALUES ('pc:comfyui',?,'moss_bf16.safetensors','diffusion',24,1,NULL,?)", (path, SRC))
+    job = converts.request(db, "pc:comfyui", path)
+    assert not job["delete_source"]
+    # Ticking the box again before the job starts upgrades the queued job instead of adding another.
+    again = converts.request(db, "pc:comfyui", path, delete_source=True)
+    assert again["id"] == job["id"] and again["delete_source"]
+    assert converts.claim(db, "pc")["delete_source"] is True
+    result = {"path": path.replace("bf16", "int8_convrot"), "sha256": NEW, "size_bytes": 12, "modified_ns": 5}
+    done = converts.finish(db, job["id"], "pc", None, result, source_deleted=True)
+    assert done["state"] == "done" and done["source_deleted"] and not done["source_error"]
+    assert not db.execute("SELECT 1 FROM models WHERE path=?", (path,)).fetchone()
+
+
+def test_kept_original_keeps_its_row_and_reason(db):
+    path = "C:/m/diffusion_models/k_bf16.safetensors"
+    db.execute("INSERT INTO models VALUES ('pc:comfyui',?,'k_bf16.safetensors','diffusion',24,1,NULL,?)", (path, SRC))
+    job = converts.request(db, "pc:comfyui", path, delete_source=True)
+    converts.claim(db, "pc")
+    done = converts.finish(db, job["id"], "pc", None, {"path": "C:/m/k.safetensors", "sha256": NEW, "size_bytes": 1,
+                                                       "modified_ns": 1}, source_error="The original changed")
+    assert not done["source_deleted"] and done["source_error"] == "The original changed"
+    assert db.execute("SELECT 1 FROM models WHERE path=?", (path,)).fetchone()
+
+
+def test_source_deleted_without_being_asked_is_ignored(db):
+    path = "C:/m/diffusion_models/x_bf16.safetensors"
+    db.execute("INSERT INTO models VALUES ('pc:comfyui',?,'x_bf16.safetensors','diffusion',24,1,NULL,?)", (path, SRC))
+    job = converts.request(db, "pc:comfyui", path)
+    converts.claim(db, "pc")
+    done = converts.finish(db, job["id"], "pc", None, {"path": "C:/m/x.safetensors", "sha256": NEW, "size_bytes": 1,
+                                                       "modified_ns": 1}, source_deleted=True)
+    assert not done["source_deleted"] and db.execute("SELECT 1 FROM models WHERE path=?", (path,)).fetchone()
+
+
+def test_old_convert_table_gains_the_delete_columns():
+    connection = sqlite3.connect(":memory:")
+    connection.execute("""CREATE TABLE convert_jobs (id TEXT PRIMARY KEY, agent TEXT NOT NULL, device TEXT NOT NULL,
+        path TEXT NOT NULL, sha256 TEXT NOT NULL, state TEXT NOT NULL, error TEXT, result_path TEXT, result_sha TEXT,
+        result_size INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""")
+    connection.execute("INSERT INTO convert_jobs (id,agent,device,path,sha256,state,created_at,updated_at) VALUES ('j','pc','pc:comfyui','p',?,'done',1,1)", (SRC,))
+    converts.ensure_tables(connection)
+    job = converts.get(connection, "j")
+    assert (job["delete_source"], job["source_deleted"], job["source_error"]) == (0, 0, None)
+
+
+def _converted(tmp_path):
+    models = tmp_path / "models"
+    (models / "diffusion_models").mkdir(parents=True)
+    source = models / "diffusion_models" / "m_bf16.safetensors"
+    source.write_bytes(b"weights")
+    target = source.with_name("m_int8_convrot.safetensors")
+    target.write_bytes(b"int8")
+    job = {"path": str(source), "sha256": hashlib.sha256(b"weights").hexdigest()}
+    result = {"path": str(target), "sha256": hashlib.sha256(b"int8").hexdigest(), "size_bytes": 4}
+    return models, source, target, job, result
+
+
+def test_agent_deletes_the_original_only_after_both_checks(tmp_path):
+    models, source, target, job, result = _converted(tmp_path)
+    with pytest.raises(ValueError, match="converted copy"):
+        delete_source(job, {**result, "sha256": "0" * 64}, [str(models)])
+    with pytest.raises(ValueError, match="converted copy"):
+        delete_source(job, {**result, "size_bytes": 99}, [str(models)])
+    with pytest.raises(ValueError, match="original changed"):
+        delete_source({**job, "sha256": "0" * 64}, result, [str(models)])
+    assert source.exists()
+    delete_source(job, result, [str(models)])
+    assert not source.exists() and target.read_bytes() == b"int8"
+
+
+def test_agent_reports_whether_it_deleted_the_original(tmp_path, monkeypatch):
+    import convert_worker
+    models, source, target, job, result = _converted(tmp_path)
+    posted = []
+
+    class Session:
+        def get(self, url, **kwargs):
+            class Res:
+                def raise_for_status(self): pass
+                def json(self): return {"job": {"id": "j", "delete_source": True, **job}}
+            return Res()
+
+    monkeypatch.setattr(convert_worker, "convert", lambda *a, **k: {**result, "modified_ns": 1})
+    monkeypatch.setattr(convert_worker, "find_python", lambda *a: None)
+    monkeypatch.setattr(convert_worker, "post_result", lambda s, url, h, body: posted.append(body))
+    assert process_convert(Session(), "http://nas", "t", "pc", [str(models)], {})
+    assert posted[-1]["source_deleted"] is True and not source.exists()
+    # A failed conversion never touches the original.
+    source.write_bytes(b"weights")
+    monkeypatch.setattr(convert_worker, "convert", lambda *a, **k: (_ for _ in ()).throw(ValueError("too much precision")))
+    process_convert(Session(), "http://nas", "t", "pc", [str(models)], {})
+    assert posted[-1]["error"] and "source_deleted" not in posted[-1] and source.exists()
+
+
+def test_delete_never_applies_to_an_identical_file_elsewhere(db):
+    a, b = "C:/m/diffusion_models/a_bf16.safetensors", "C:/m/diffusion_models/copy/a_bf16.safetensors"
+    db.executemany("INSERT INTO models VALUES ('pc:comfyui',?,'a_bf16.safetensors','diffusion',24,1,NULL,?)",
+                   [(a, SRC), (b, SRC)])
+    job = converts.request(db, "pc:comfyui", a)
+    with pytest.raises(HTTPException) as err:
+        converts.request(db, "pc:comfyui", b, delete_source=True)
+    assert err.value.status_code == 409 and not converts.get(db, job["id"])["delete_source"]
+    assert converts.request(db, "pc:comfyui", b)["id"] == job["id"]  # without deleting, it is the same conversion
+
+
+def test_hugging_face_link_survives_the_source_row_being_dropped(db):
+    path = "C:/m/k_bf16.safetensors"
+    db.execute("INSERT INTO models VALUES ('pc:comfyui',?,'k_bf16.safetensors','diffusion',24,1,NULL,?)", (path, SRC))
+    db.execute("""INSERT INTO selected_matches (device,path,repository,remote_path,sha256,local_size,local_modified_ns,
+        selected_at,latest_sha,base_model) VALUES ('pc:comfyui',?,'krea/krea-2','k.safetensors',?,24,1,1,?,'Krea 2')""",
+               (path, SRC, SRC))
+    job = converts.request(db, "pc:comfyui", path, delete_source=True)
+    converts.claim(db, "pc")
+    db.execute("DELETE FROM models WHERE path=?", (path,))  # a scan ran after the agent deleted the source
+    new = "C:/m/k_int8_convrot.safetensors"
+    converts.finish(db, job["id"], "pc", None, {"path": new, "sha256": NEW, "size_bytes": 12, "modified_ns": 5},
+                    source_deleted=True)
+    assert db.execute("SELECT repository FROM selected_matches WHERE path=?", (new,)).fetchone() == ("krea/krea-2",)
+
+
+def test_agent_keeps_an_original_swapped_while_it_was_hashed(tmp_path):
+    models, source, target, job, result = _converted(tmp_path)
+    real = hashlib.sha256(b"weights").hexdigest()
+
+    def swapping_hasher(path):
+        if Path(path) == source:
+            replacement = source.with_name("swap.tmp")
+            replacement.write_bytes(b"something else")
+            replacement.replace(source)  # atomic swap; the open handle would still read the old bytes
+            return real
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+    with pytest.raises(ValueError, match="original changed"):
+        delete_source(job, result, [str(models)], hasher=swapping_hasher)
+    assert source.read_bytes() == b"something else"

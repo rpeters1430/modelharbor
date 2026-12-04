@@ -1104,6 +1104,7 @@ def llamaserver_action(payload: LlamaCppActionRequest, x_modelharbor_token: str 
 class ConvertRequest(BaseModel):
     device: str = Field(min_length=1, max_length=100)
     path: str = Field(min_length=1, max_length=4096)
+    delete_source: bool = False
 
 class ConvertResult(BaseModel):
     agent: str = Field(min_length=1, max_length=100)
@@ -1112,14 +1113,17 @@ class ConvertResult(BaseModel):
     sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     size_bytes: int | None = Field(default=None, ge=0)
     modified_ns: int | None = Field(default=None, ge=0)
+    source_deleted: bool = False
+    source_error: str | None = Field(default=None, max_length=300)
 
 @app.post("/api/converts", status_code=202)
 def convert_model(payload: ConvertRequest, x_modelharbor_token: str | None = Header(default=None)):
-    """Queue an int8_convrot conversion of a ComfyUI file on its PC. The original is left as it is."""
+    """Queue an int8_convrot conversion of a ComfyUI file on its PC. The original is kept unless delete_source is set,
+    and even then the agent deletes it only after the converted copy is verified."""
     authorize(x_modelharbor_token)
     with closing(connect()) as db:
         with db:
-            return converts.request(db, payload.device, payload.path)
+            return converts.request(db, payload.device, payload.path, payload.delete_source)
 
 @app.get("/api/converts")
 def list_converts(x_modelharbor_token: str | None = Header(default=None)):
@@ -1141,7 +1145,8 @@ def convert_result(job_id: str, payload: ConvertResult, x_modelharbor_token: str
     complete = all(v is not None for v in result.values())
     with closing(connect()) as db:
         with db:
-            return converts.finish(db, job_id, payload.agent, payload.error, result if complete else None)
+            return converts.finish(db, job_id, payload.agent, payload.error, result if complete else None,
+                                   payload.source_deleted, payload.source_error)
 
 class DeleteRequest(BaseModel):
     device: str = Field(min_length=1, max_length=100)

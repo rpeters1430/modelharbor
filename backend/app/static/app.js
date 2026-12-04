@@ -1269,12 +1269,14 @@ let converts=[],convertsLoaded=false;
 const COMPACT_NAME=/(?<![a-z0-9])(fp8\w*|e4m3fn|e5m2|scaled|int[48]\w*|convrot|nf4|fp4|nvfp4|mxfp[48]|w4a\d+|w8a8|q[2-8](?:_k)?(?:_[sml])?|q8_0|q[45]_[01])(?![a-z0-9])/i;
 const GiB=1024**3;
 function vramFor(device){const a=agents.find(x=>x.device===device.replace(/:comfyui$/,""));return (a&&a.hardware&&a.hardware.vram_bytes)||0;}
+// Same 2 GB headroom as the download fit check: ComfyUI also needs room for activations.
+function tooBig(m){const vram=vramFor(m.device);return !!vram&&m.size_bytes>vram-2*GiB;}
 function convertCandidates(){
  const started=new Set(converts.filter(j=>j.state!=="failed").map(j=>j.sha256));
- // Same 2 GB headroom as the download fit check: ComfyUI also needs room for activations.
+ // Every 16- or 32-bit diffusion model and text encoder; the ones too big for the GPU come first.
  return models.filter(m=>m.device.endsWith(":comfyui")&&(m.kind==="diffusion"||m.kind==="text_encoder")&&/\.safetensors$/i.test(m.name)
-  &&m.sha256&&!m.hard_link&&!COMPACT_NAME.test(m.name)&&!started.has(m.sha256)&&vramFor(m.device)&&m.size_bytes>vramFor(m.device)-2*GiB)
-  .sort((a,b)=>b.size_bytes-a.size_bytes);
+  &&m.sha256&&!m.hard_link&&!COMPACT_NAME.test(m.name)&&!started.has(m.sha256))
+  .sort((a,b)=>(tooBig(b)-tooBig(a))||b.size_bytes-a.size_bytes);
 }
 async function loadConverts(){
  const before=converts.filter(j=>j.state==="done").length,first=!convertsLoaded;
@@ -1283,31 +1285,44 @@ async function loadConverts(){
  // The PC rescans and hashes the new file before it shows in the library.
  if(!first&&converts.filter(j=>j.state==="done").length>before)setTimeout(refresh,60000);
 }
+// Ticked "delete the original" boxes, kept across the list's re-renders while conversions are polled.
+const deleteAfterConvert=new Set();
 function renderConvert(){
  const hw=agents.filter(a=>a.hardware&&a.hardware.vram_bytes).map(a=>a.device+": "+(a.hardware.gpu||"GPU")+" · "+(a.hardware.vram_bytes/GiB).toFixed(0)+" GB VRAM");
  $("convert-hw").textContent=hw.join(" · ")||"Waiting for the PC agent to report its GPU.";
  const list=$("convert-list");list.replaceChildren();
  const items=convertCandidates();
- if(!items.length)list.append(text("p",hw.length?"Every 16- and 32-bit diffusion model and text encoder fits in your VRAM.":"","muted"));
+ if(!items.length)list.append(text("p","No 16- or 32-bit diffusion models or text encoders left to convert.","muted"));
  items.forEach(m=>{
   const vram=vramFor(m.device),after=m.size_bytes/2,row=text("div","","model convert-row"),info=text("span","","model-text");
-  info.append(text("div",m.name,"model-name"),text("div",m.kind+" · "+fmt(m.size_bytes)+" → about "+fmt(after)+" · "+(after<=vram-2*GiB?"fits in your VRAM after converting":"still bigger than your VRAM, but less to offload"),"model-sub"));
+  const fitNote=!vram?"":!tooBig(m)?"already fits in your VRAM; converting saves disk space and loads faster":
+   after<=vram-2*GiB?"fits in your VRAM after converting":"still bigger than your VRAM, but less to offload";
+  info.append(text("div",m.name,"model-name"),text("div",m.kind+" · "+fmt(m.size_bytes)+" → about "+fmt(after)+(fitNote?" · "+fitNote:""),"model-sub"));
+  const key=m.device+"\n"+m.path,toggle=text("label","","duplicate-toggle convert-delete"),check=document.createElement("input");
+  check.type="checkbox";check.checked=deleteAfterConvert.has(key);
+  check.addEventListener("change",()=>{if(check.checked)deleteAfterConvert.add(key);else deleteAfterConvert.delete(key);});
+  toggle.append(check," Delete the original after a verified conversion (frees "+fmt(m.size_bytes)+")");
   const b=text("button","Convert","primary");b.type="button";
   b.addEventListener("click",async()=>{
-   if(!confirm("Convert "+m.name+" to int8_convrot on "+m.device.replace(/:comfyui$/,"")+"?\n\nA new file of about "+fmt(after)+" is written next to it; the original is not changed. It takes a few minutes and runs at low priority."))return;
-   b.disabled=true;
-   try{await apiRequest("/api/converts","POST",{device:m.device,path:m.path});await loadConverts();}catch(err){showNotice("Conversion not started: "+err.message);b.disabled=false;}
+   const del=check.checked,where=m.device.replace(/:comfyui$/,"");
+   const msg="Convert "+m.name+" to int8_convrot on "+where+"?\n\nA new file of about "+fmt(after)+" is written next to it. It takes a few minutes and runs at low priority.\n\n"+
+    (del?"The original is then PERMANENTLY DELETED, but only if the converted copy read back correctly and the original's SHA-256 still matches. If any check fails, the original is kept. This cannot be undone.":"The original is not changed.");
+   if(!confirm(msg))return;
+   b.disabled=check.disabled=true;
+   try{await apiRequest("/api/converts","POST",{device:m.device,path:m.path,delete_source:del});deleteAfterConvert.delete(key);await loadConverts();}catch(err){showNotice("Conversion not started: "+err.message);b.disabled=check.disabled=false;}
   });
-  row.append(text("span","⇣","glyph"),info,b);list.append(row);
+  row.append(text("span","⇣","glyph"),info,b,toggle);list.append(row);
  });
  const jobs=$("convert-jobs");jobs.replaceChildren();
  if(!converts.length)jobs.append(text("p","No conversions yet.","muted"));
  converts.forEach(j=>{
   const row=text("div","","model convert-row"),info=text("span","","model-text"),name=j.path.split(/[\\/]/).pop();
   const state=j.state==="queued"?"Waiting for the PC's background task (up to 20 seconds)…":j.state==="running"?"Converting… ComfyUI stays usable meanwhile":
-   j.state==="failed"?"✗ "+(j.error||"failed"):"✓ Saved "+j.result_path.split(/[\\/]/).pop()+" ("+fmt(j.result_size)+")";
-  info.append(text("div",name,"model-name"),text("div",state,"model-sub"));row.append(text("span",j.state==="done"?"✓":"⇣","glyph"),info);
-  const original=j.state==="done"&&models.find(m=>m.device===j.device&&m.path===j.path&&m.sha256===j.sha256);
+   j.state==="failed"?"✗ "+(j.error||"failed"):"✓ Saved "+j.result_path.split(/[\\/]/).pop()+" ("+fmt(j.result_size)+")"+
+   (j.source_deleted?" · original deleted":j.source_error?" · original kept: "+j.source_error:"");
+  const pending=(j.state==="queued"||j.state==="running")&&j.delete_source?" The original is deleted once the copy is verified.":"";
+  info.append(text("div",name,"model-name"),text("div",state+pending,"model-sub"));row.append(text("span",j.state==="done"?"✓":"⇣","glyph"),info);
+  const original=j.state==="done"&&!j.source_deleted&&models.find(m=>m.device===j.device&&m.path===j.path&&m.sha256===j.sha256);
   if(original){
    const b=text("button","Delete original (frees "+fmt(original.size_bytes)+")","repo-action danger");b.type="button";
    b.addEventListener("click",async()=>{
