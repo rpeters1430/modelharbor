@@ -139,3 +139,39 @@ def test_download_failure_carries_unsloths_reason():
     session = RunningThen([{'state': 'error', 'generation': 3, 'error': 'Repository is gated'}])
     with pytest.raises(ValueError, match='Repository is gated'):
         unsloth_scan.download(session, 'http://localhost:8888', 'owner/m', 'm-Q4_K_M.gguf', lambda *a: None, generation='3')
+
+
+def test_download_counts_the_projector_unsloth_fetches_with_the_model():
+    reported = []
+    class Vision(RunningThen):
+        def get(self, url, **kwargs):
+            if url.endswith('/gguf-variants'):
+                return Response({'has_vision': True, 'variants': [
+                    {'filename': 'm-Q4_K_M.gguf', 'quant': 'Q4_K_M', 'size_bytes': 100, 'download_size_bytes': 130}]})
+            return super().get(url, **kwargs)
+    session = Vision([{'state': 'complete', 'generation': 3}])
+    unsloth_scan.download(session, 'http://localhost:8888', 'owner/m', 'm-Q4_K_M.gguf',
+                          lambda done, ref: reported.append(done), generation='3', expected_bytes=100, sleep=lambda s: None)
+    assert reported == [130]
+
+
+def test_projector_alone_is_a_scoped_download_of_that_file():
+    class Scoped:
+        def __init__(self):
+            self.posts, self.status_params = [], []
+        def get(self, url, **kwargs):
+            assert not url.endswith('/gguf-variants')  # a projector is no variant of its own
+            if url.endswith('/download-status'):
+                self.status_params.append(kwargs['params'])
+                return Response({'state': 'complete', 'generation': 4})
+            return Response({})
+        def post(self, url, **kwargs):
+            self.posts.append(kwargs['json'])
+            return Response({'accepted': True, 'generation': 4})
+    session, reported = Scoped(), []
+    unsloth_scan.download(session, 'http://localhost:8888', 'owner/m', 'sub/mmproj-F16.gguf',
+                          lambda done, ref: reported.append((done, ref)), expected_bytes=9)
+    assert session.posts == [{'repo_id': 'owner/m', 'scope_id': 'mmproj-F16.gguf', 'files': ['sub/mmproj-F16.gguf'],
+                              'transport_mode': 'auto'}]
+    assert session.status_params == [{'repo_id': 'owner/m', 'gguf_variant': '@mmproj-F16.gguf'}]
+    assert reported == [(0, '4'), (9, '4')]

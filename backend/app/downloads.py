@@ -382,11 +382,25 @@ def create_lmstudio(db, agent, repo, remote_path, files):
     return dict(zip(FIELDS, db.execute(f"SELECT {','.join(FIELDS)} FROM download_jobs WHERE id=?", (job_id,)).fetchone()))
 
 
+def is_projector_path(remote_path):
+    """A single (non-split) vision projector GGUF, such as mmproj-F16.gguf."""
+    name = PurePosixPath(remote_path or "")
+    return name.suffix.lower() == ".gguf" and "mmproj" in name.stem.lower() and not SPLIT_GGUF.search(name.stem)
+
 def create_unsloth(db, agent, repo, remote_path, files):
-    _single_gguf(remote_path, "Unsloth")
+    """Queue an Unsloth download of one GGUF model file, or of one vision projector on its own.
+
+    Unsloth fetches the repository's vision projector (F16 first, like pick_projector) with every model
+    variant, so a model job's size counts it too. A projector picked by itself is fetched as that one file."""
+    if not is_projector_path(remote_path):
+        _single_gguf(remote_path, "Unsloth")
     matches = [f for f in files if f.get("path") == remote_path]
     if len(matches) != 1:
         raise HTTPException(404, "File not found in that Hugging Face repository")
+    size = matches[0].get("size_bytes")
+    projector = None if is_projector_path(remote_path) else pick_projector(files)
+    if projector and size and projector.get("size_bytes"):
+        size += projector["size_bytes"]
     source_ref = f"unsloth:{repo}:{remote_path}"
     existing = db.execute(f"SELECT {','.join(FIELDS)} FROM download_jobs WHERE source_ref=? AND agent=? AND state IN (?,?)",
                           (source_ref, agent, *ACTIVE)).fetchone()
@@ -395,7 +409,7 @@ def create_unsloth(db, agent, repo, remote_path, files):
     now, job_id = int(time.time()), uuid.uuid4().hex
     db.execute("""INSERT INTO download_jobs (id,agent,device,path,provider,url,file_name,size_bytes,state,created_at,updated_at,source_ref)
         VALUES (?,?,?,'','unsloth',?,?,?,'queued',?,?,?)""",
-        (job_id, agent, agent + ':unsloth', repo, remote_path, matches[0].get('size_bytes'), now, now, source_ref))
+        (job_id, agent, agent + ':unsloth', repo, remote_path, size, now, now, source_ref))
     return dict(zip(FIELDS, db.execute(f"SELECT {','.join(FIELDS)} FROM download_jobs WHERE id=?", (job_id,)).fetchone()))
 
 def create_lmstudio_action(db, agent, device, path, action, model_key, instance_id=None, context_length=None):

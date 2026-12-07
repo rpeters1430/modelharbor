@@ -662,7 +662,7 @@ function newDownloadStatus(j){
  if(j.state==="done"&&j.provider==="lemonade")return "✓ In Lemonade as "+j.file_name;
  if(j.state==="done"&&j.provider==="llamacpp")return /^mmproj-/i.test(j.file_name)?"✓ Verified; vision projector for "+j.file_name.replace(/^mmproj-|\.gguf$/gi,""):"✓ Verified and in llama.cpp as "+j.file_name.replace(/\.gguf$/i,"");
  if(j.state==="done"&&j.provider==="lmstudio")return "✓ Downloaded by LM Studio (not hash verified)";
- if(j.state==="done"&&j.provider==="unsloth")return "✓ Downloaded by Unsloth (not hash verified)";
+ if(j.state==="done"&&j.provider==="unsloth")return /mmproj/i.test(j.file_name)?"✓ Vision projector downloaded by Unsloth (not hash verified)":"✓ Downloaded by Unsloth (not hash verified)";
  if(j.state==="done"&&j.provider.startsWith("lmstudio-"))return "✓ LM Studio "+j.provider.slice("lmstudio-".length)+" request finished";
  if(j.state==="done")return "✓ Downloaded and verified: "+shortPath(j.result_path);
  return "Download failed: "+(j.error||"unknown error");
@@ -671,6 +671,11 @@ function isOllamaCompatiblePath(path){
  const filename=(path||"").split("/").pop()||"";
  const stem=filename.replace(/\.gguf$/i,"");
  return /\.gguf$/i.test(filename)&&!stem.toLowerCase().includes("mmproj")&&!/(?:^|[-_.])\d{5}-of-\d{5}$/i.test(stem);
+}
+// A single vision projector (mmproj-F16.gguf); mirrors downloads.is_projector_path. Unsloth can fetch one by itself.
+function isProjectorPath(path){
+ const filename=(path||"").split("/").pop()||"",stem=filename.replace(/\.gguf$/i,"");
+ return /\.gguf$/i.test(filename)&&stem.toLowerCase().includes("mmproj")&&!/(?:^|[-_.])\d{5}-of-\d{5}$/i.test(stem);
 }
 function ollamaModelName(repository,path){
  return "hf.co/"+repository+":"+(path||"").split("/").pop();
@@ -988,8 +993,8 @@ function hfInspectCard(data){
   if(folderSelect.value==="lmstudio")return models.some(m=>m.device===device&&m.runtime_meta&&m.runtime_meta.model_key&&m.runtime_meta.model_key.toLowerCase().includes(data.repository.toLowerCase())&&String(m.runtime_meta.quantization&&m.runtime_meta.quantization.name||"").toUpperCase()===lmstudioQuant(f.path));
   return models.some(m=>m.device===device&&m.name.toLowerCase()===name&&!["downloading","incomplete"].includes(m.runtime_meta?.status));
  };
- const hfBehavior=f=>({destination:folderSelect,isAllowed:()=>{if(!llm())return true;if(folderSelect.value==="llamaserver")return !!f.llamaserver;const unique=data.files.filter(x=>x.path.split("/").pop().toLowerCase()===f.path.split("/").pop().toLowerCase()).length===1;return folderSelect.value==="lmstudio"?f.path.toLowerCase().endsWith(".gguf")&&!!lmstudioQuant(f.path)&&data.files.filter(x=>x.path.toLowerCase().endsWith(".gguf")&&lmstudioQuant(x.path)===lmstudioQuant(f.path)).length===1:isOllamaCompatiblePath(f.path)&&unique;}});
- if(agent?.unsloth?.status==="connected")folderRow.append(text("span"," Compatibility is an estimate: format and memory fit do not guarantee architecture support.","model-sub"));
+ const hfBehavior=f=>({destination:folderSelect,isAllowed:()=>{if(!llm())return true;if(folderSelect.value==="llamaserver")return !!f.llamaserver;const unique=data.files.filter(x=>x.path.split("/").pop().toLowerCase()===f.path.split("/").pop().toLowerCase()).length===1;return folderSelect.value==="lmstudio"?f.path.toLowerCase().endsWith(".gguf")&&!!lmstudioQuant(f.path)&&data.files.filter(x=>x.path.toLowerCase().endsWith(".gguf")&&lmstudioQuant(x.path)===lmstudioQuant(f.path)).length===1:folderSelect.value==="unsloth"?(isOllamaCompatiblePath(f.path)||isProjectorPath(f.path))&&unique:isOllamaCompatiblePath(f.path)&&unique;}});
+ if(agent?.unsloth?.status==="connected")folderRow.append(text("span"," Compatibility is an estimate: format and memory fit do not guarantee architecture support."+(data.files.some(f=>isProjectorPath(f.path))?" Unsloth downloads the vision projector (mmproj) with the model; pick an mmproj file to fetch only that.":""),"model-sub"));
  const primaryBox=text("div","","primary-file-box");
  // The recommended file depends on where it goes: the best copy for ComfyUI, or the best GGUF for that
  // LLM server's PC (hf_inspect.recommend_primary). A file named in the link stays selected.
