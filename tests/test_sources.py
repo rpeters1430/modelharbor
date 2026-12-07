@@ -193,6 +193,16 @@ def test_check_judges_every_search_result(db):
     assert result["checked_files"] == 3
     assert [(m["name"], m["best"]) for m in result["models"]] == [("Mine", "same_weights"), ("Same size", "same_size"), ("Other", None)]
     assert result["models"][0]["files"][0]["file_id"] == 3 and result["models"][2]["sizes"] == [921600000]
+    urls = []
+    def record(url, accept=None):
+        urls.append(url)
+        return json.dumps(page).encode()
+    normal = civitai_check("cool", SHA, WEIGHTS, 1024, record, host="civitai.com")
+    red = civitai_check("cool", SHA, WEIGHTS, 1024, record, host="civitai.red")
+    assert urls[0].startswith("https://civitai.com/api/v1/models?") and "nsfw=false" in urls[0]
+    assert urls[1].startswith("https://civitai.red/api/v1/models?") and "nsfw=true" in urls[1]
+    assert normal["models"][0]["url"].startswith("https://civitai.com/")
+    assert red["models"][0]["url"].startswith("https://civitai.red/")
 
 def test_example_weight_from_creator_images():
     from backend.app.sources import example_weight

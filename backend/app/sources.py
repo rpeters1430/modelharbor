@@ -202,8 +202,11 @@ def newer_version(local_name, base, versions, file_type=None):
     return max(candidates, key=lambda v: (v.get("publishedAt") or "", version_key(v["name"])[1]), default=None)
 
 def _civitai_model(model_id, get):
-    body = get(f"https://{CIVITAI_HOSTS[0]}/api/v1/models/{int(model_id)}")
-    return (json.loads(body) or {}) if body else {}
+    for host in CIVITAI_HOSTS:
+        body = get(f"https://{host}/api/v1/models/{int(model_id)}")
+        if body:
+            return json.loads(body) or {}
+    return {}
 
 VERDICT_RANK = {"exact": 0, "same_weights": 1, "converted": 2, "same_size": 3}
 
@@ -219,9 +222,13 @@ def _verdict(item, sha, weights, size, name=None):
     file_size = int(float(item.get("sizeKB") or 0) * 1024)
     return "same_size" if size and abs(file_size - size) <= 1024 else None  # sizeKB is rounded
 
-def civitai_check(query, sha, weights, size, get=fetch, name=None):
+def civitai_check(query, sha, weights, size, get=fetch, name=None, host=None):
     """Search Civitai and judge every file in the results against the local file."""
-    body = get(f"https://{CIVITAI_HOSTS[0]}/api/v1/models?" + urlencode({"query": query, "limit": 20, "nsfw": "true"}))
+    if host is not None and host not in CIVITAI_HOSTS:
+        raise ValueError("Unsupported Civitai host")
+    target_host = host or CIVITAI_HOSTS[0]
+    nsfw_param = "false" if host == CIVITAI_HOSTS[0] else "true"
+    body = get(f"https://{target_host}/api/v1/models?" + urlencode({"query": query, "limit": 20, "nsfw": nsfw_param}))
     data = json.loads(body) if body else {}
     models, checked = [], 0
     for m in data.get("items") or []:
@@ -240,7 +247,7 @@ def civitai_check(query, sha, weights, size, get=fetch, name=None):
                                   "base_model": v.get("baseModel"), "file_id": f["id"], "file_name": str(f.get("name") or "")[:200]})
         files.sort(key=lambda f: VERDICT_RANK[f["verdict"]])
         models.append({"id": m["id"], "name": str(m.get("name") or "")[:250], "type": m.get("type"),
-                       "url": civitai_url(m["id"], None, bool(m.get("nsfw"))), "best": files[0]["verdict"] if files else None,
+                       "url": civitai_url(m["id"], None, True if host == CIVITAI_HOSTS[1] else bool(m.get("nsfw"))), "best": files[0]["verdict"] if files else None,
                        "files": files, "sizes": sorted(sizes)[:6]})
     models.sort(key=lambda m: VERDICT_RANK.get(m["best"], 9))
     return {"checked_files": checked, "models": models}
