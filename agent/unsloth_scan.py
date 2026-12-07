@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 LOG = logging.getLogger(__name__)
 REPO_ID = re.compile(r'[A-Za-z0-9._-]+/[A-Za-z0-9._-]+')
+SPLIT = re.compile(r'(?:^|[-_.])\d{5}-of-\d{5}$', re.IGNORECASE)
 
 
 def api_root(base_url):
@@ -103,6 +104,12 @@ def download(session, base_url, repo, remote_path, report_progress, generation=N
     if not isinstance(remote_path, str) or not remote_path.lower().endswith('.gguf'):
         raise ValueError('Unsloth download requires a GGUF file')
     base = api_root(base_url)
+    if is_projector(remote_path):
+        # A projector is no variant of its own: Unsloth fetches it with every model variant, and a
+        # scoped download fetches exactly this file. The scope rides the variant slot as "@<scope>".
+        scope = PurePosixPath(remote_path).name
+        body = {'repo_id': repo, 'scope_id': scope, 'files': [remote_path], 'transport_mode': 'auto'}
+        return _start_and_wait(session, base, repo, '@' + scope, body, report_progress, generation, expected_bytes, sleep)
     response = session.get(base + '/api/models/gguf-variants', headers=auth_headers(),
                            params={'repo_id': repo}, timeout=60)
     response.raise_for_status()
@@ -118,9 +125,23 @@ def download(session, base_url, repo, remote_path, report_progress, generation=N
     variant = matches[0]['quant']
     if sum(isinstance(v, dict) and v.get('quant') == variant for v in variants) != 1:
         raise ValueError('Unsloth cannot uniquely identify this GGUF variant')
+    # Unsloth's own total includes the vision projector (and any drafter) it fetches with the model.
+    total = matches[0].get('download_size_bytes')
+    if isinstance(total, int) and not isinstance(total, bool) and total > 0:
+        expected_bytes = total
+    body = {'repo_id': repo, 'gguf_variant': variant, 'transport_mode': 'auto'}
+    return _start_and_wait(session, base, repo, variant, body, report_progress, generation, expected_bytes, sleep)
+
+
+def is_projector(remote_path):
+    """A single vision projector GGUF (mmproj-F16.gguf), not a split part."""
+    name = PurePosixPath(remote_path)
+    return 'mmproj' in name.stem.lower() and not SPLIT.search(name.stem)
+
+
+def _start_and_wait(session, base, repo, variant, body, report_progress, generation, expected_bytes, sleep):
     if generation is None:
-        response = session.post(base + '/api/hub/download', headers=auth_headers(),
-                                json={'repo_id': repo, 'gguf_variant': variant, 'transport_mode': 'auto'}, timeout=60)
+        response = session.post(base + '/api/hub/download', headers=auth_headers(), json=body, timeout=60)
         response.raise_for_status()
         status = response.json()
         if not isinstance(status, dict) or (status.get('accepted') is False and status.get('attached') is not True):

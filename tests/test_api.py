@@ -42,6 +42,24 @@ def test_unsloth_download_queues_selected_repository_file(tmp_path, monkeypatch)
     job = client.get('/api/downloads/next?agent=pc', headers=headers).json()['job']
     assert job['provider'] == 'unsloth' and job['url'] == 'a/b' and job['file_name'] == 'model-Q4_K_M.gguf'
 
+def test_unsloth_download_counts_the_projector_and_accepts_one_alone(tmp_path, monkeypatch):
+    from backend.app import main
+    monkeypatch.setattr(main, 'DB', tmp_path / 'unsloth-projector.sqlite3')
+    files = [{'path': 'model-Q4_K_M.gguf', 'size_bytes': 100, 'sha256': 'a' * 64},
+             {'path': 'mmproj-F16.gguf', 'size_bytes': 30, 'sha256': 'b' * 64},
+             {'path': 'mmproj-F32.gguf', 'size_bytes': 60, 'sha256': 'c' * 64},
+             {'path': 'mmproj-00001-of-00002.gguf', 'size_bytes': 1}]
+    monkeypatch.setattr(main, 'list_model_files', lambda repo: {'files': files})
+    client, headers = TestClient(app), {'X-ModelHarbor-Token': 'test-token'}
+    body = {'agent': 'pc', 'provider': 'unsloth', 'repository': 'a/b'}
+    model = client.post('/api/downloads/new', headers=headers, json={**body, 'remote_path': 'model-Q4_K_M.gguf'}).json()
+    assert model['size_bytes'] == 130  # Unsloth fetches the F16 projector with the model
+    projector = client.post('/api/downloads/new', headers=headers, json={**body, 'remote_path': 'mmproj-F16.gguf'})
+    assert projector.status_code == 202
+    assert (projector.json()['file_name'], projector.json()['size_bytes']) == ('mmproj-F16.gguf', 30)
+    split = client.post('/api/downloads/new', headers=headers, json={**body, 'remote_path': 'mmproj-00001-of-00002.gguf'})
+    assert split.status_code == 422
+
 def test_auth_required():
     assert TestClient(app).get("/api/models").status_code == 401
 
