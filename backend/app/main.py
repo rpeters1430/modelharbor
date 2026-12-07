@@ -20,7 +20,7 @@ from .hf_inspect import inspect_huggingface, recommend_primary
 from .suggest_matches import suggest_matches, link_huggingface
 from . import gguf_meta
 from . import browse, converts, deletes, downloads, fit, civitai_credentials, llamaserver, workflow_audit
-from .sources import _civitai_model, _file_sha, fetch
+from .sources import CIVITAI_HOSTS, _civitai_model, _file_sha, fetch
 from .sources import annotate, ignore_key, civitai_check, civitai_link, civitai_unlink, civitai_versions, ensure_tables as ensure_source_tables, start_worker
 from .hash_matches import ensure_tables, queue_job, claim_job, finish_job, get_job, select_match, selected_for_inventory
 
@@ -728,16 +728,19 @@ def _local_sha(db, device, path):
     return _local_hashes(db, device, path)[0]
 
 @app.get("/api/civitai/check")
-def civitai_check_file(device: str, path: str, q: str, x_modelharbor_token: str | None = Header(default=None)):
+def civitai_check_file(device: str, path: str, q: str, host: str = "",
+                       x_modelharbor_token: str | None = Header(default=None)):
     """Search Civitai and say for every result whether it contains this exact file."""
     authorize(x_modelharbor_token)
     q = q.strip()
     if not 3 <= len(q) <= 120:
         raise HTTPException(422, "Search must contain 3–120 characters")
+    if host and host not in CIVITAI_HOSTS:
+        raise HTTPException(422, "Unsupported Civitai host")
     with closing(connect()) as db:
         sha, weights, size = _local_hashes(db, device, path)
     try:
-        return civitai_check(q, sha, weights, size, name=path.replace("\\", "/").rsplit("/", 1)[-1])
+        return civitai_check(q, sha, weights, size, name=path.replace("\\", "/").rsplit("/", 1)[-1], host=host or None)
     except (OSError, ValueError) as exc:
         raise HTTPException(502, "Civitai is unavailable right now") from exc
 
@@ -886,12 +889,12 @@ def modelscope_repository(repo: str, agent: str = "", x_modelharbor_token: str |
 
 @app.get("/api/browse/civitai")
 def browse_civitai(q: str = "", type: str = "", base: str = "", sort: str = "Most Downloaded", cursor: str = "",
-                   agent: str = "", x_modelharbor_token: str | None = Header(default=None)):
+                   agent: str = "", host: str = "", x_modelharbor_token: str | None = Header(default=None)):
     authorize(x_modelharbor_token)
     with closing(connect()) as db:
         shas, hw = browse.local_shas(db), _hardware(db, agent)
     try:
-        return browse.search_civitai(q, type, base, sort, cursor, shas, hw=hw)
+        return browse.search_civitai(q, type, base, sort, cursor, shas, hw=hw, host=host or None)
     except (OSError, ValueError) as exc:
         raise HTTPException(502, "Civitai is unavailable right now") from exc
 

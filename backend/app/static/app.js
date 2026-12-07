@@ -86,8 +86,8 @@ async function showCivitaiVersions(item,target){
 const VERDICT_TEXT={exact:"✓ Contains your file (identical)",same_weights:"✓ Contains your file (same weights; only the file's info differs)",
  same_size:"≈ Has a file the same size as yours, but with different contents (an edited copy?). Not a safe match."};
 // Civitai results judged against the user's file by fingerprint and size, so they never have to guess.
-async function checkCivitai(q,target){
- const m=currentModel,data=await apiRequest("/api/civitai/check?"+new URLSearchParams({device:m.device,path:m.path,q}));
+async function checkCivitai(q,target,host="civitai.com"){
+ const m=currentModel,data=await apiRequest("/api/civitai/check?"+new URLSearchParams({device:m.device,path:m.path,q,host}));
  target.replaceChildren();
  const found=data.models.flatMap(x=>x.files.filter(f=>f.verdict!=="same_size").map(f=>({x,f})));
  if(found.length){
@@ -108,9 +108,10 @@ async function searchProvider(){
  const provider=$("provider").value, q=$("provider-query").value.trim(), target=$("provider-results");
  target.replaceChildren();
  if(q.length<3){target.append(text("p","Enter at least 3 characters.","muted"));return;}
- const button=$("provider-search");button.disabled=true;target.append(text("p",provider==="civitai"?"Searching Civitai and comparing every file with yours…":"Searching public model listings…","muted"));
+ const isCivitai=provider==="civitai"||provider==="civitai-red";
+ const button=$("provider-search");button.disabled=true;target.append(text("p",isCivitai?"Searching "+(provider==="civitai-red"?"Civitai Red":"Civitai")+" and comparing every file with yours…":"Searching public model listings…","muted"));
  try{
-  if(provider==="civitai"){await checkCivitai(q,target);return;}
+  if(isCivitai){await checkCivitai(q,target,provider==="civitai-red"?"civitai.red":"civitai.com");return;}
   const response=await fetch("/api/discovery/"+encodeURIComponent(provider)+"?q="+encodeURIComponent(q),{headers:{"X-ModelHarbor-Token":token},cache:"no-store"});
   if(!response.ok)throw Error("Search unavailable (HTTP "+response.status+")");
   const payload=await response.json();target.replaceChildren();
@@ -803,7 +804,7 @@ function civitaiCard(item){
  toggle.setAttribute("aria-expanded","false");toggle.addEventListener("click",()=>{files.hidden=!files.hidden;toggle.setAttribute("aria-expanded",String(!files.hidden));toggle.textContent=files.hidden?"Versions & files":"Hide versions";});
  item.versions.forEach(v=>{files.append(text("div",v.name+(v.base_model?" · "+v.base_model:"")+(v.published_at?" · "+v.published_at.slice(0,10):""),"version-name"));
   v.files.forEach(f=>files.append(fileRow(f.name+" · "+f.type+" · "+fmt(f.size_bytes)+" → "+f.folder,f.on_pc,"civitai:"+f.id,{provider:"civitai",model_id:item.id,version_id:v.id,file_id:f.id},f)));});
- const link=document.createElement("a");link.href=item.url;link.target="_blank";link.rel="noopener noreferrer";link.textContent="Open on Civitai ↗";link.className="model-sub";
+ const link=document.createElement("a");link.href=item.url;link.target="_blank";link.rel="noopener noreferrer";link.textContent=item.url&&item.url.startsWith("https://civitai.red/")?"Open on Civitai Red ↗":"Open on Civitai ↗";link.className="model-sub";
  info.append(toggle,link);card.append(info,files);return card;
 }
 // A Hugging Face or ModelScope repository: both list files with a published SHA-256.
@@ -1094,7 +1095,8 @@ async function browseSearch(more){
    browseCursor=data.next_cursor;$("browse-more").hidden=!browseCursor;
    $("browse-results").textContent=list.querySelectorAll(".browse-card").length+" repositories";
   }else{
-   const params=new URLSearchParams({q,type:$("browse-type").value,base:$("browse-base").value,sort:$("browse-sort").value,agent:browseAgent()||""});
+   const host=provider==="civitai-red"?"civitai.red":"civitai.com";
+   const params=new URLSearchParams({q,type:$("browse-type").value,base:$("browse-base").value,sort:$("browse-sort").value,agent:browseAgent()||"",host});
    if(more&&browseCursor)params.set("cursor",browseCursor);
    const data=await apiRequest("/api/browse/civitai?"+params);
    if(!more)list.replaceChildren();
@@ -1112,7 +1114,7 @@ $("browse-link").addEventListener("keydown",e=>{if(e.key==="Enter")inspectLink($
 $("browse-go").addEventListener("click",()=>browseSearch(false));
 $("browse-more").addEventListener("click",()=>browseSearch(true));
 $("browse-q").addEventListener("keydown",e=>{if(e.key==="Enter")browseSearch(false);});
-$("browse-provider").addEventListener("change",()=>{const site=$("browse-provider").value;["browse-type","browse-base","browse-sort"].forEach(id=>$(id).hidden=site!=="civitai");["browse-hf-type","browse-hf-base","browse-hf-sort"].forEach(id=>$(id).hidden=site!=="huggingface");["browse-ms-type","browse-ms-sort"].forEach(id=>$(id).hidden=site!=="modelscope");$("browse-llm-kind").hidden=site!=="llamacpp";$("browse-q").hidden=site==="llamacpp";if(site==="llamacpp")browseSearch(false);});
+$("browse-provider").addEventListener("change",()=>{const site=$("browse-provider").value,isCivitai=site==="civitai"||site==="civitai-red";["browse-type","browse-base","browse-sort"].forEach(id=>$(id).hidden=!isCivitai);["browse-hf-type","browse-hf-base","browse-hf-sort"].forEach(id=>$(id).hidden=site!=="huggingface");["browse-ms-type","browse-ms-sort"].forEach(id=>$(id).hidden=site!=="modelscope");$("browse-llm-kind").hidden=site!=="llamacpp";$("browse-q").hidden=site==="llamacpp";if(site==="llamacpp")browseSearch(false);});
 try{$("browse-mature").checked=localStorage.getItem("modelharbor_mature")==="1";}catch(_){}
 $("browse-mature").addEventListener("change",()=>{try{localStorage.setItem("modelharbor_mature",$("browse-mature").checked?"1":"0");}catch(_){}});
 try{$("browse-compatible").checked=localStorage.getItem("modelharbor_browse_compatible")==="1";}catch(_){}

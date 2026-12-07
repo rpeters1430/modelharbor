@@ -48,6 +48,20 @@ def test_search_rejects_bad_input():
     for args in (("x", "Script", "", "Newest", ""), ("x", "", "", "Random", ""), ("x", "", "", "Newest", "a b<>")):
         with pytest.raises(HTTPException):
             browse.search_civitai(*args, set(), lambda url, accept=None: b"{}")
+    with pytest.raises(HTTPException):
+        browse.search_civitai("x", "", "", "Newest", "", set(), lambda url, accept=None: b"{}", host="evil.example")
+
+def test_search_civitai_normal_vs_red():
+    seen = []
+    def get(url, accept="application/json"):
+        seen.append(url)
+        return json.dumps(PAGE).encode()
+    normal = browse.search_civitai("cool", "", "", "Most Downloaded", "", set(), get, host="civitai.com")
+    red = browse.search_civitai("cool", "", "", "Most Downloaded", "", set(), get, host="civitai.red")
+    assert urlsplit(seen[0]).netloc == "civitai.com" and parse_qs(urlsplit(seen[0]).query)["nsfw"] == ["false"]
+    assert urlsplit(seen[1]).netloc == "civitai.red" and parse_qs(urlsplit(seen[1]).query)["nsfw"] == ["true"]
+    assert normal["items"][0]["url"].startswith("https://civitai.com/")
+    assert all(item["url"].startswith("https://civitai.red/") for item in red["items"])
 
 def test_huggingface_browse_lists_top_without_query():
     urls = []

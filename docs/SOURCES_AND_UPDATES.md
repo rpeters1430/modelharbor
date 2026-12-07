@@ -62,7 +62,7 @@ For a file the hash lookup didn't find, open it, search Civitai under **Find mod
 
 ## Browsing and downloading new models
 
-The **Browse** tab searches Civitai (filter by type, base model and sort, with Load more) or Hugging Face (filter by image models, image LoRAs, image editing, text-to-video, image-to-video or video LoRAs; sort by trending, downloads, likes or newest). Leave the search empty on any site to list the top models for the filters.
+The **Browse** tab searches Civitai (`civitai.com` for normal results, or `civitai.red` for mature results — filter by type, base model and sort, with Load more) or Hugging Face (filter by image models, image LoRAs, image editing, text-to-video, image-to-video or video LoRAs; sort by trending, downloads, likes or newest). Leave the search empty on any site to list the top models for the filters.
 - **ModelScope** (Alibaba's model hub, with official Qwen, Wan and Z-Image releases and many ComfyUI repackages) is browsed like Hugging Face: filter by image models, image editing, text-to-video or image-to-video, sort by downloads, likes or recently updated, with Load more. It has no LoRA filter, so search "lora". Files are matched by their published SHA-256 and downloaded from `modelscope.cn` only; no key is needed for public models. ModelScope is used for browsing and downloading only, not for identifying existing files or update checks.
 
 - Every file is compared with your inventory by **SHA-256**: **✓ On your PC** means you already have exactly that file. "Other version on your PC" means you have a different version of the model.

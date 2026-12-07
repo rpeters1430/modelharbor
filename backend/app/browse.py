@@ -169,7 +169,7 @@ def search_huggingface(query, kind, sort, get=fetch, base="", author=""):
     return {"items": items[:30], "base_filter": base,
             "filter_note": "Hugging Face family matching uses published tags and repository names. Unclassified repositories are excluded from family-specific results." if base else ""}
 
-def search_civitai(query, model_type, base_model, sort, cursor, shas, get=fetch, hw=None):
+def search_civitai(query, model_type, base_model, sort, cursor, shas, get=fetch, hw=None, host=None):
     query = (query or "").strip()
     if len(query) > 120 or len(base_model or "") > 60:
         raise HTTPException(422, "Search text too long")
@@ -179,10 +179,14 @@ def search_civitai(query, model_type, base_model, sort, cursor, shas, get=fetch,
         raise HTTPException(422, "Unsupported sort")
     if cursor and not CURSOR.fullmatch(cursor):
         raise HTTPException(422, "Invalid page cursor")
-    params = {"limit": 20, "nsfw": "true", "sort": sort}
+    if host is not None and host not in CIVITAI_HOSTS:
+        raise HTTPException(422, "Unsupported Civitai host")
+    target_host = host or CIVITAI_HOSTS[0]
+    nsfw_param = "false" if host == CIVITAI_HOSTS[0] else "true"
+    params = {"limit": 20, "nsfw": nsfw_param, "sort": sort}
     params.update({k: v for k, v in (("query", query), ("types", model_type), ("baseModels", base_model),
                                      ("cursor", cursor)) if v})
-    body = get(f"https://{CIVITAI_HOSTS[0]}/api/v1/models?{urlencode(params)}")
+    body = get(f"https://{target_host}/api/v1/models?{urlencode(params)}")
     data = json.loads(body) if body else {}
     items = []
     for m in data.get("items") or []:
@@ -210,7 +214,7 @@ def search_civitai(query, model_type, base_model, sort, cursor, shas, get=fetch,
         image = next((i for v in m.get("modelVersions") or [] for i in v.get("images") or []
                       if i.get("type", "image") == "image" and str(i.get("url", "")).startswith("https://")), None)
         items.append({"id": m["id"], "name": str(m.get("name") or "")[:250], "type": m.get("type"), "nsfw": nsfw,
-            "url": civitai_url(m["id"], None, nsfw), "creator": str((m.get("creator") or {}).get("username") or "")[:100],
+            "url": civitai_url(m["id"], None, True if host == CIVITAI_HOSTS[1] else nsfw), "creator": str((m.get("creator") or {}).get("username") or "")[:100],
             "downloads": (m.get("stats") or {}).get("downloadCount"),
             # Mature previews are hidden in the dashboard unless the viewer turns them on.
             "image": image and {"url": image["url"], "nsfw_level": int(image.get("nsfwLevel") or 0)},
