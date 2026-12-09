@@ -3,6 +3,7 @@
 Only requests the official Hugging Face API. Never downloads model file contents.
 """
 import json
+import os
 import re
 import time
 from urllib.error import HTTPError, URLError
@@ -22,11 +23,17 @@ def validate_repo(repo):
         raise HTTPException(422, "Expected an owner/repository name")
     return repo
 
+def _headers():
+    headers = {"Accept": "application/json", "User-Agent": "ModelHarbor/0.3 (read-only Hugging Face metadata)"}
+    # Optional: a gated repository lists its files to anyone, but hides their SHA-256 ("****") unless the
+    # request comes from an account that accepted the licence. Without a hash the NAS can't queue a download.
+    token = os.environ.get("MODELHARBOR_HF_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    return headers
+
 def _json_page(url):
-    request = Request(url, headers={
-        "Accept": "application/json",
-        "User-Agent": "ModelHarbor/0.3 (read-only Hugging Face metadata)",
-    })
+    request = Request(url, headers=_headers())
     try:
         with urlopen(request, timeout=12) as response:
             data = response.read(5_000_001)
@@ -110,6 +117,7 @@ def list_model_files(repo, query=""):
         lfs = item.get("lfs") or {}
         # The Hub reports the LFS SHA-256 as "oid"; "sha256" is kept for older responses.
         digest = (lfs.get("oid") or lfs.get("sha256")) if isinstance(lfs, dict) else None
+        hidden = isinstance(digest, str) and bool(digest) and set(digest) == {"*"}
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
             digest = None
         size = item.get("size")
@@ -118,6 +126,7 @@ def list_model_files(repo, query=""):
             "name": path.rsplit("/", 1)[-1],
             "size_bytes": size if isinstance(size, int) and size >= 0 else None,
             "sha256": digest,
+            "sha256_hidden": hidden,
             "url": "https://huggingface.co/" + quote(repo, safe="/") + "/blob/main/" + quote(path, safe="/"),
         })
     files.sort(key=lambda x: x["path"].casefold())

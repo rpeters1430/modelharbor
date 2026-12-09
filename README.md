@@ -37,6 +37,8 @@ services:
       # Optional, recommended: see "Tokens" below.
       MODELHARBOR_DASHBOARD_TOKEN: ${MODELHARBOR_DASHBOARD_TOKEN:-}
       MODELHARBOR_VIEWER_TOKEN: ${MODELHARBOR_VIEWER_TOKEN:-}
+      # Optional: only for downloads from gated Hugging Face repositories (see docs/SOURCES_AND_UPDATES.md).
+      MODELHARBOR_HF_TOKEN: ${MODELHARBOR_HF_TOKEN:-}
     volumes:
       - modelharbor_data:/data
     security_opt:

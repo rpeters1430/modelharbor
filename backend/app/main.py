@@ -984,6 +984,9 @@ def new_download(payload: NewDownload, x_modelharbor_token: str | None = Header(
         item = next((f for f in list_model_files(repo)["files"] if f["path"] == payload.remote_path), None)
         if not item:
             raise HTTPException(404, "File not found in that repository")
+        if not item.get("sha256") and item.get("sha256_hidden"):
+            raise HTTPException(422, "This is a gated repository: Hugging Face hides its files' SHA-256 unless asked with "
+                                     "a token whose account accepted the licence. Set MODELHARBOR_HF_TOKEN on the NAS.")
         args = ("https://huggingface.co/" + quote(repo, safe="/") + "/resolve/main/" + quote(item["path"], safe="/"),
                 item["name"], item["sha256"], item["size_bytes"], payload.folder or "loras", f"huggingface:{repo}/{item['path']}")
         bm = payload.base_model or (payload.folder.partition("/")[2] if payload.folder and "/" in payload.folder else None)
