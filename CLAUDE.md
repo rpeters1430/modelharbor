@@ -17,7 +17,8 @@ Run all commands from the repository root. The tests import `backend.app.*` as a
 
 ```bash
 pip install -r backend/requirements.txt -r agent/requirements.txt pytest httpx   # same as CI
-python -m pytest -q                                   # full suite (this is all CI runs; there is no linter)
+python -m pytest -q                                   # full suite (there is no linter)
+node --check backend/app/static/app.js && node --check backend/app/static/sw.js   # CI's only frontend check (syntax)
 python -m pytest tests/test_downloads.py -q           # one file
 python -m pytest tests/test_api.py::test_health -q    # one test
 
@@ -37,6 +38,8 @@ CI (`.github/workflows/ci.yml`) uses Python 3.15. The Docker image (`backend/Doc
 - `MODELHARBOR_AGENT_TOKEN` is the agents' secret, and also the dashboard's unless `MODELHARBOR_DASHBOARD_TOKEN` is set. `MODELHARBOR_VIEWER_TOKEN` is an optional read-only token. Every `/api/*` route except `/api/health` checks the `X-ModelHarbor-Token` header with `authorize()` in `main.py`; the `check_token_role` middleware then limits the agent token to `AGENT_ROUTES` and the viewer to GETs. A new agent-facing route must be added to `AGENT_ROUTES`.
 - `MODELHARBOR_DB` is the SQLite path. Tests monkeypatch `main.DB` to a `tmp_path` file.
 - `MODELHARBOR_SQLITE_WAL=0` keeps SQLite's rollback journal instead of WAL (set once per process in `main._use_wal`), for a database on a network share.
+- `MODELHARBOR_CREDENTIAL_KEY` (32+ characters) encrypts the stored Civitai token (`civitai_credentials.py`). Without it, the credential routes return 503.
+- `MODELHARBOR_HF_TOKEN` (optional) is sent only with the Hugging Face file-listing request (`hf_repository._headers`): gated repositories hide their files' SHA-256 without it, and a download can't be queued without a hash.
 - `MODELHARBOR_SOURCE_CHECKS=0` turns off the background thread that checks for upstream updates (`sources.start_worker`, started in the FastAPI lifespan). Tests use `TestClient(app)` without a context manager, so the lifespan and the worker never run in tests.
 
 ## Architecture
@@ -46,7 +49,7 @@ CI (`.github/workflows/ci.yml`) uses Python 3.15. The Docker image (`backend/Doc
 2. The agent polls a `.../next?agent=<device>` endpoint to claim the job, does the work locally, then POSTs progress and a result.
 3. The job states are `queued → running → done | failed`. Jobs that stay active too long are treated as stale (for example, `STALE_SECONDS` in `downloads.py`).
 
-Each job type has its own backend module that owns its tables (`downloads.py`, `deletes.py`, `converts.py`, `hash_matches.py`), plus a matching agent worker (`download_worker.py`, `hash_worker.py`, `convert_worker.py`). `main.py` holds the Pydantic request models and thin route handlers that call into those modules.
+Each job type has its own backend module that owns its tables (`downloads.py`, `deletes.py`, `converts.py`, `hash_matches.py`; `llamaserver.py` holds the llama-server router's download and load jobs), plus a matching agent worker (`download_worker.py`, `hash_worker.py`, `convert_worker.py`). `main.py` holds the Pydantic request models and thin route handlers that call into those modules.
 
 **Schema migrations are additive and inline.** There are no migration files. Each module's `ensure_tables(db)` runs `CREATE TABLE IF NOT EXISTS`, then adds missing columns with `ALTER TABLE ... ADD COLUMN` after checking `PRAGMA table_info`. `main._migrate` does the same for the core `models`, `agent_heartbeats` and `agent_status` tables. A new column must be added the same way, so that existing NAS databases still upgrade (see `test_inventory_upgrades_old_database`).
 
@@ -54,7 +57,7 @@ Each job type has its own backend module that owns its tables (`downloads.py`, `
 
 **Model enrichment.** `intelligence.enrich` infers family and type. `sources.annotate` attaches the upstream source (Civitai or Hugging Face, matched by SHA-256 or by a link the user chose) and any update available. `fit.py` estimates whether a model fits the GPU. `providers.py`, `browse.py`, `hf_repository.py` and `hf_inspect.py` call outside catalogues (HF, ModelScope, Civitai) for discovery and the Browse tab.
 
-**Agent worker lanes.** `modelharbor_agent.py` either syncs once (`--once`) or loops. The background task (`--hash-worker`) runs `worker_lanes()`, which starts one thread per lane: `scan`, `control` (deletes and cleanups), `hashes`, `downloads` and `converts`. A long download or conversion therefore never blocks a scan or a delete. A lane drains its queue, then waits for the poll interval. `hash_cache.py` caches file hashes so a rescan only rehashes changed files. `convert_int8.py` runs under **ComfyUI's own Python**, not the agent's.
+**Agent worker lanes.** `modelharbor_agent.py` either syncs once (`--once`) or loops. The background task (`--hash-worker`) runs `worker_lanes()`, which starts one thread per lane: `scan`, `control` (deletes and cleanups), `hashes`, `downloads` and `converts`. A long download or conversion therefore never blocks a scan or a delete. A lane drains its queue, then waits for the poll interval. `hash_cache.py` caches file hashes so a rescan only rehashes changed files. When `llamaswap_config_dir` is set, each sync also writes one llama-swap YAML per GGUF (`llamaswap.py`), but never rewrites a file the user has edited. `convert_int8.py` runs under **ComfyUI's own Python**, not the agent's.
 
 **Platforms.** The agent supports both Windows and Linux. The platform-specific parts are `config_dir()`/`discover_roots()` in `modelharbor_agent.py`, `hardware.py` (the Windows registry, or Linux sysfs and `nvidia-smi`), `convert_worker.find_python`, and the service installers: `install-task.ps1` uses Task Scheduler, and `install-service.sh` installs systemd user units with the token in `~/.config/ModelHarbor/agent.env`. Code that compares file names must allow for Linux paths being case-sensitive (see `download_worker.existing_folder`). User-facing text says "the PC's agent", not "Windows".
 
@@ -64,4 +67,4 @@ Each job type has its own backend module that owns its tables (`downloads.py`, `
 
 ## Test conventions
 
-Tests that cover agent scripts which aren't imported as a package add `agent/` to `sys.path` and then import them directly (`import modelharbor_agent`, `from download_worker import ...`). Outbound HTTP is stubbed by passing fake `get` or `session` callables, or with `unittest.mock.patch`. Tests never hit the network.
+Tests that cover agent scripts which aren't imported as a package add `agent/` to `sys.path` and then import them directly (`import modelharbor_agent`, `from download_worker import ...`). Outbound HTTP is stubbed by passing fake `get` or `session` callables, or with `unittest.mock.patch`. Tests never hit the network: `tests/conftest.py` has an autouse fixture that makes `gguf_meta.fetch_range` (GGUF header reads from HF) raise, so a test that needs a header must stub it.
