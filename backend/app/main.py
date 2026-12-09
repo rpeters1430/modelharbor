@@ -525,7 +525,8 @@ def huggingface_repository(repo: str, q: str = "", agent: str = "",
     listing = browse.mark_huggingface(list_model_files(repo, q), shas)
     shape = _gguf_shape(repo, listing["files"])
     listing = fit.annotate_listing(listing, hw, llm_hw, lmstudio_hw, runtime_hw, context, shape and shape["kv_bytes_per_token"],
-                                     bool(shape.get("experts")) if shape else None)
+                                     bool(shape.get("experts")) if shape else None,
+                                     kv_fixed=shape and shape.get("kv_fixed_bytes"))
     listing["gguf"], listing["context"] = shape, context
     return listing
 
@@ -546,7 +547,8 @@ def huggingface_inspect(url: str, agent: str = "",
     data["gguf"], data["context"] = shape, context
     annotated = fit.annotate_listing(browse.mark_huggingface({"files": data["files"]}, shas), hw, llm_hw, lmstudio_hw,
                                      runtime_hw, context, shape and shape["kv_bytes_per_token"],
-                                     bool(shape.get("experts")) if shape else None)
+                                     bool(shape.get("experts")) if shape else None,
+                                     kv_fixed=shape and shape.get("kv_fixed_bytes"))
     data["files"] = annotated["files"]
     if data.get("primary_file"):
         match = next((f for f in data["files"] if f["path"] == data["primary_file"]["path"]), None)

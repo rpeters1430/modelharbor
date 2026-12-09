@@ -111,6 +111,7 @@ def picks(kind, runtime, hw, context, list_files, search=browse.search_huggingfa
             return None  # one unreadable repository does not spoil the list
         fit.annotate_listing({"files": files}, None, runtime_hw={runtime: hw}, context=context,
                              kv_per_token=(shape or {}).get("kv_bytes_per_token"),
+                             kv_fixed=(shape or {}).get("kv_fixed_bytes"),
                              moe=bool(shape.get("experts")) if shape else None)
         pick = fit.recommended_gguf(files, runtime)
         if not pick:

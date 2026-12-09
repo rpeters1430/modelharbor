@@ -20,7 +20,9 @@ def gguf_header(arch="qwen3", **values):
     pairs = [("general.architecture", 8, _string(arch))]
     for key, value in values.items():
         key = arch + "." + key.replace("__", ".")
-        if isinstance(value, list):
+        if isinstance(value, list) and value and isinstance(value[0], bool):
+            pairs.append((key, 9, struct.pack("<IQ", 7, len(value)) + b"".join(struct.pack("<?", v) for v in value)))
+        elif isinstance(value, list):
             pairs.append((key, 9, struct.pack("<IQ", 4, len(value)) + b"".join(struct.pack("<I", v) for v in value)))
         else:
             pairs.append((key, 4, struct.pack("<I", value)))
@@ -52,6 +54,46 @@ def test_per_layer_kv_heads_and_missing_key_length():
     meta = gguf_meta.parse_header(gguf_header("x", block_count=2, embedding_length=1024, attention__head_count=8,
                                               attention__head_count_kv=[2, 0]))
     assert gguf_meta.kv_bytes_per_token(meta) == 2 * (128 + 128) * 2  # head size 1024/8; layer 2 has no attention
+
+
+# Gemma 4 12B: 40 of 48 layers only attend to the last 1024 tokens, with smaller heads (from a real header).
+GEMMA4_12B = dict(block_count=48, context_length=262144, embedding_length=3840, attention__head_count=16,
+                  attention__head_count_kv=[8, 8, 8, 8, 8, 1] * 8, attention__key_length=512,
+                  attention__value_length=512, attention__sliding_window=1024,
+                  attention__sliding_window_pattern=[True, True, True, True, True, False] * 8,
+                  attention__key_length_swa=256, attention__value_length_swa=256)
+
+# Qwen4-35B-A3B: 30 of 40 layers are recurrent (fixed-size state), every 4th keeps the whole context.
+QWEN4_35B = dict(block_count=40, context_length=1048576, embedding_length=2048, attention__head_count=16,
+                 attention__head_count_kv=2, attention__key_length=256, attention__value_length=256,
+                 expert_count=256, ssm__conv_kernel=4, ssm__state_size=128, ssm__group_count=16, ssm__inner_size=4096,
+                 attention__recurrent_layers=[True, True, True, False] * 10, full_attention_interval=4)
+
+
+def test_sliding_window_layers_do_not_grow_with_the_context():
+    shape = gguf_meta.summary(gguf_meta.parse_header(gguf_header("gemma4", **GEMMA4_12B)))
+    assert shape["kv_bytes_per_token"] == 8 * 1 * (512 + 512) * 2  # only the 8 global layers, one KV head each
+    assert shape["kv_fixed_bytes"] == 40 * 8 * (256 + 256) * 2 * 1024  # the 40 window layers: 1024 tokens each
+    hw = {"gpu": "RX 9070 XT", "vram_bytes": 16 * GB, "ram_bytes": 64 * GB}
+    fit = rate_llm("gemma-4-12b-Q6_K.gguf", int(9.7 * GB), hw, "llama.cpp", 32768,
+                   shape["kv_bytes_per_token"], shape["kv_fixed_bytes"])
+    assert fit["level"] == "good" and fit["needed_bytes"] < 12 * GB  # was 30.5 GB counting every layer
+
+
+def test_recurrent_layers_do_not_grow_with_the_context():
+    meta = gguf_meta.parse_header(gguf_header("qwen4exp", **QWEN4_35B))
+    assert gguf_meta.kv_bytes_per_token(meta) == 10 * 2 * (256 + 256) * 2  # 10 full-attention layers
+    conv = 3 * (4096 + 2 * 16 * 128)
+    assert gguf_meta.kv_fixed_bytes(meta) == 30 * (4096 * 128 + conv) * 4  # f32 recurrent state
+    del meta["attention.recurrent_layers"]  # no per-layer flags: full_attention_interval says the same
+    assert gguf_meta.kv_bytes_per_token(meta) == 10 * 2 * (256 + 256) * 2
+
+
+def test_unknown_layout_still_counts_every_layer():
+    meta = gguf_meta.parse_header(gguf_header("gemma4", **{k: v for k, v in GEMMA4_12B.items()
+                                                           if k != "attention__sliding_window_pattern"}))
+    assert gguf_meta.kv_bytes_per_token(meta) == sum(kv * 1024 * 2 for kv in [8, 8, 8, 8, 8, 1] * 8)
+    assert gguf_meta.kv_fixed_bytes(meta) == 0
 
 
 def test_longer_context_needs_more_memory():
