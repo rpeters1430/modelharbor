@@ -238,3 +238,18 @@ def test_inspect_api_endpoint(tmp_path, monkeypatch):
             job = dl_res.json()
             assert job["state"] == "queued"
             assert job["target_folder"] == "loras/MOSS"
+
+
+def test_parse_hf_url_unquotes_percent_encoded_path():
+    from backend.app.hf_inspect import parse_hf_url
+    repo, remote_path = parse_hf_url("https://huggingface.co/owner/repo/blob/main/sub%20dir/my%20model.safetensors")
+    assert repo == "owner/repo"
+    assert remote_path == "sub dir/my model.safetensors"
+
+
+def test_is_llm_and_diffusion_routing_for_comfy_pipelines():
+    from backend.app.hf_inspect import is_llm
+    assert is_llm("text2text-generation", ["text-encoder"], "comfyanonymous/flux_text_encoders", [{"name": "t5xxl_fp16.safetensors"}]) is False
+    assert is_llm("text-generation", [], "Qwen/Qwen2.5-7B-Instruct-GGUF", [{"name": "qwen2.5-7b-q4_k_m.gguf"}]) is True
+    assert detect_model_kind({}, ["image-to-image"], "black-forest-labs/FLUX.1-Kontext-dev", []) == ("Diffusion Model", "diffusion_models")
+    assert detect_model_kind({}, ["image-to-image"], "Qwen/Qwen-Image-Edit", []) == ("Diffusion Model", "diffusion_models")

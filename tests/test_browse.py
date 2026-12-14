@@ -171,3 +171,17 @@ def test_civitai_base_model_filter_offers_moss():
     html = (Path(__file__).resolve().parents[1] / "backend/app/static/index.html").read_text(encoding="utf-8")
     base = html[html.index('id="browse-base"'):]
     assert "<option>MOSS Image</option>" in base[:base.index("</select>")]
+
+
+def test_huggingface_browse_supports_i2i_lora_image_to_text_and_text2text():
+    urls = []
+    def get(url):
+        urls.append(url)
+        return json.dumps([{"id": "black-forest-labs/FLUX.1-Kontext-dev", "tags": ["image-to-image", "flux-kontext"]}]).encode()
+    res = browse.search_huggingface("", "i2i-lora", "Trending", get, base="flux")
+    assert "pipeline_tag=image-to-image" in urls[0] and "filter=lora" in urls[0]
+    assert res["items"][0]["base_family"] == "flux"
+    browse.search_huggingface("", "image-to-text", "Most Downloaded", get)
+    assert "pipeline_tag=image-to-text" in urls[1]
+    browse.search_huggingface("", "text2text", "Most Downloaded", get)
+    assert "pipeline_tag=text2text-generation" in urls[2]

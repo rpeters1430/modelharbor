@@ -9,17 +9,17 @@ import re
 # Use cases: label, then a pattern matched against names and tags (strong evidence) and, for the model
 # card, a pattern that has to appear at least CARD_MIN times, since cards mention many things in passing.
 USES = [
-    ("Coding", r"coder|codestral|codegemma|starcoder|deepseek-coder|devstral|(?<![a-z])code(?![a-z])|codeqwen|programming",
+    ("Coding", r"coder|codestral|codegemma|starcoder|deepseek-coder|devstral|opencoder|seed-coder|(?<![a-z])code(?![a-z])|codeqwen|programming",
      r"(?<![a-z])(coding|code generation|programming|software engineering)(?![a-z])"),
     ("Roleplay & creative writing",
      r"(?<![a-z])(rp|roleplay|role-play|rpmax|creative|storywriter|story|nsfw|erp)(?![a-z])|cydonia|rocinante|magnum|"
      r"euryale|stheno|lumimaid|mythomax|mythalion|nemomix|celeste|thedrummer|sao10k|anthracite|behemoth|skyfall|"
      r"unslopnemo|gutenberg|darkest|midnight-miqu",
      r"(?<![a-z])(roleplay|role-play|role play|creative writing|storytelling|story writing|characters?)(?![a-z])"),
-    ("Reasoning", r"(?<![a-z])(r1|qwq|reason(?:ing|er)?|thinking|think|o1|cot)(?![a-z])|gpt-oss|magistral|phi-4-reasoning",
+    ("Reasoning", r"(?<![a-z])(r1|qwq|reason(?:ing|er)?|thinking|think|o1|cot|openthinker)(?![a-z])|gpt-oss|magistral|phi-4-reasoning|kimi-k2-thinking",
      r"(?<![a-z])(reasoning|chain[- ]of[- ]thought|thinking mode)(?![a-z])"),
     ("Math", r"(?<![a-z])(math|mathstral|numina)(?![a-z])|qwen2\.5-math|deepseek-math", r"(?<![a-z])(math|mathematics|gsm8k|aime)(?![a-z])"),
-    ("Agents & tool use", r"(?<![a-z])(agent|agentic|function-calling|tool-use|tool-calling|hermes|functionary)(?![a-z])",
+    ("Agents & tool use", r"(?<![a-z])(agent|agentic|function-calling|tool-use|tool-calling|hermes|functionary|toolbench|xlam)(?![a-z])",
      r"(?<![a-z])(agentic|function calling|tool use|tool calling)(?![a-z])"),
     ("Multilingual & translation", r"(?<![a-z])(multilingual|translat\w*|aya|seamless|nllb)(?![a-z])",
      r"(?<![a-z])(multilingual|translation)(?![a-z])"),
@@ -29,13 +29,14 @@ USES = [
 CARD_MIN = 3
 CHAT = re.compile(r"(?<![a-z])(instruct|chat|it|assistant|conversational)(?![a-z])", re.I)
 BASE_ONLY = re.compile(r"(?<![a-z])base(?![a-z])", re.I)
-UNCENSORED = re.compile(r"abliterat|uncensored|(?<![a-z])(heretic|decensored)(?![a-z])", re.I)
-VISION_PIPELINES = {"image-text-to-text", "visual-question-answering", "video-text-to-text", "any-to-any"}
-VISION_NAMES = re.compile(r"(?<![a-z])(vl|vision|llava|pixtral|minicpm-v|moondream|internvl|smolvlm|qwen\d?(?:\.\d)?-?vl|gemma-?3n?)(?![a-z])", re.I)
+UNCENSORED = re.compile(r"abliterat|uncensored|josiefied|lorablated|(?<![a-z])(heretic|decensored)(?![a-z])", re.I)
+VISION_PIPELINES = {"image-text-to-text", "image-to-text", "visual-question-answering", "video-text-to-text", "any-to-any"}
+VISION_NAMES = re.compile(r"(?<![a-z])(vl|vision|llava|pixtral|minicpm-v|moondream|internvl|smolvlm|florence|joycaption|molmo|ovis|janus|qwen\d?(?:\.\d)?-?vl|gemma-?3n?)(?![a-z])", re.I)
 # A chat template that formats a tools list and tool calls. Templates name these in different ways.
-TOOLS_TEMPLATE = re.compile(r"(?<![a-z_])tools(?![a-z_])", re.I)
-TOOL_CALLS = re.compile(r"tool_call|tool_calls|function_call|\[TOOL_CALLS\]|<\|tool|\"function\"|'function'|ipython", re.I)
+TOOLS_TEMPLATE = re.compile(r"(?<![a-z_])(tools|tool_declarations|available_tools|functions)(?![a-z_])", re.I)
+TOOL_CALLS = re.compile(r"tool_call|tool_calls|tool_response|function_call|\[TOOL_CALLS\]|<\|tool|\"function\"|'function'|ipython", re.I)
 THINKING_TEMPLATE = re.compile(r"<think>|enable_thinking|reasoning_content|reasoning_effort|<\|channel\|>|\[THINK\]", re.I)
+MOE_PATTERN = re.compile(r"(?<![a-z0-9])(moe|mixtral|a\d+b)(?![a-z0-9])", re.I)
 LONG_CONTEXT = 100_000
 
 
@@ -86,6 +87,9 @@ def describe(api, files, readme=None, base=None):
     mmproj = any("mmproj" in f.get("name", "").lower() for f in files)
     vision_model = (api.get("pipeline_tag") in VISION_PIPELINES or base.get("pipeline_tag") in VISION_PIPELINES
                     or bool(VISION_NAMES.search(names)) or bool(set(api.get("tags") or []) & VISION_PIPELINES))
+    if (mmproj or vision_model) and not any(u["label"] == "Vision & image understanding" for u in uses):
+        uses.append({"label": "Vision & image understanding",
+                     "evidence": "mmproj" if mmproj else ("pipeline" if api.get("pipeline_tag") in VISION_PIPELINES or base.get("pipeline_tag") in VISION_PIPELINES else "name")})
     if mmproj:
         features.append({"label": "Vision (image input)", "available": True,
                          "evidence": "has an mmproj vision projector; load it with the model (llama.cpp --mmproj)"})
@@ -101,11 +105,17 @@ def describe(api, files, readme=None, base=None):
         if THINKING_TEMPLATE.search(template):
             features.append({"label": "Thinking mode", "available": True,
                              "evidence": "chat template has a reasoning/thinking section"})
+            if not any(u["label"] == "Reasoning" for u in uses):
+                uses.append({"label": "Reasoning", "evidence": "chat template"})
     elif re.search(r"function-calling|tool-use|tool-calling", tags):
         features.append({"label": "Tool calling", "available": True, "evidence": "tags"})
     context = gguf.get("context_length")
     if isinstance(context, int) and context >= LONG_CONTEXT:
         features.append({"label": f"Long context ({context // 1024}K)", "available": True, "evidence": "GGUF metadata"})
+    arch = str(gguf.get("architecture") or "").lower()
+    if "moe" in arch or isinstance(gguf.get("expert_count"), int) or MOE_PATTERN.search(names):
+        features.append({"label": "Mixture of Experts (MoE)", "available": True,
+                         "evidence": "GGUF metadata" if ("moe" in arch or isinstance(gguf.get("expert_count"), int)) else "name"})
     languages = card.get("language")
     if isinstance(languages, list) and len(languages) >= 5:
         features.append({"label": f"{len(languages)} languages", "available": True, "evidence": "model card"})
@@ -119,4 +129,12 @@ def base_repo(api):
     for name in _base_names(api.get("cardData")):
         if re.fullmatch(r"[\w.-]+/[\w.-]+", name):
             return name
+    for tag in api.get("tags") or []:
+        if isinstance(tag, str) and tag.startswith("base_model:"):
+            candidate = tag.split(":", 1)[1]
+            if ":" in candidate:
+                candidate = candidate.split(":", 1)[-1]
+            if re.fullmatch(r"[\w.-]+/[\w.-]+", candidate):
+                return candidate
+    return None
     return None

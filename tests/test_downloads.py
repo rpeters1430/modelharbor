@@ -346,3 +346,31 @@ def test_native_ollama_job_lifecycle_and_agent_isolation(db):
     downloads.progress(db, job['id'], 'pc', 123)
     assert downloads.finish(db, job['id'], 'pc', None, None, 'ollama://' + name)['state'] == 'done'
     assert db.execute("SELECT scan_requested_at FROM agent_status WHERE device='pc'").fetchone()[0]
+
+
+def test_download_finish_case_insensitive_expected_sha(db):
+    job = downloads.create_new(db, "pc", "https://huggingface.co/o/r/resolve/main/f.safetensors",
+                               "f.safetensors", "A" * 64, 10, "loras", "huggingface:o/r/f.safetensors", "huggingface")
+    assert downloads.claim(db, "pc")["id"] == job["id"]
+    finished = downloads.finish(db, job["id"], "pc", "a" * 64, None, "C:/m/loras/f.safetensors")
+    assert finished["state"] == "done"
+    assert db.execute("SELECT error FROM download_jobs WHERE id=?", (job["id"],)).fetchone()[0] is None
+
+
+def test_download_worker_reports_error_on_malformed_job():
+    import download_worker
+    posted = []
+
+    class Resp(LemonadeResponse):
+        def raise_for_status(self):
+            pass
+
+    class Session:
+        def get(self, *a, **kw):
+            return Resp(body={"job": {"id": "j1", "provider": "huggingface", "path": None, "target_folder": ""}})
+        def post(self, url, json=None, **kw):
+            posted.append((url, json))
+            return Resp(body={"ok": True})
+
+    assert download_worker.process_one(Session(), "http://s", "tok", "pc", [], "http://o") is True
+    assert posted and posted[0][1]["error"]

@@ -25,26 +25,35 @@ CURSOR = re.compile(r"^[A-Za-z0-9|:._-]{1,200}$")
 MAX_VERSIONS = 8
 # Hugging Face listing filters. "lora" alone is mostly LLM adapters, so LoRAs are paired with a pipeline tag.
 HF_KINDS = {"": {"pipeline_tag": "text-to-image"}, "lora": {"pipeline_tag": "text-to-image", "filter": "lora"},
-            "image-to-image": {"pipeline_tag": "image-to-image"}, "text-to-video": {"pipeline_tag": "text-to-video"},
+            "image-to-image": {"pipeline_tag": "image-to-image"},
+            "i2i-lora": {"pipeline_tag": "image-to-image", "filter": "lora"},
+            "image-to-text": {"pipeline_tag": "image-to-text"},
+            "text-to-video": {"pipeline_tag": "text-to-video"},
             "image-to-video": {"pipeline_tag": "image-to-video"},
             # Language models llama.cpp can run: the language-model pipelines, GGUF repositories only.
             "llm": {"pipeline_tag": "text-generation", "filter": "gguf"},
             "llm-vision": {"pipeline_tag": "image-text-to-text", "filter": "gguf"},
+            "text2text": {"pipeline_tag": "text2text-generation"},
             "video-lora": {"pipeline_tag": "image-to-video", "filter": "lora"}}
 # Hugging Face does not provide a universal Civitai-style baseModel field.
 # Prefer explicit tags/model-card metadata and mark ambiguous repositories unknown.
 HF_BASE_FAMILIES = {
     "sdxl": ("sdxl", "stable-diffusion-xl", "stable diffusion xl", "sdxl 1.0"),
     "sd15": ("sd15", "sd-1.5", "sd1.5", "stable-diffusion-v1-5", "stable diffusion 1.5"),
-    "flux": ("flux", "flux.1", "flux1", "flux.2", "flux2", "flux-dev", "flux-schnell"),
+    "sd3": ("sd3", "sd-3", "sd3.5", "sd-3.5", "stable-diffusion-3", "stable diffusion 3"),
+    "flux": ("flux", "flux.1", "flux1", "flux.2", "flux2", "flux-dev", "flux-schnell", "flux-kontext", "kontext"),
     "pony": ("pony", "pony-diffusion"),
     "illustrious": ("illustrious",),
-    "qwen-image": ("qwen-image", "qwen image"),
+    "qwen-image": ("qwen-image", "qwen image", "qwen-image-edit"),
     "z-image": ("z-image", "zimage", "z_image"),
+    "wan": ("wan", "wan2.1", "wan2.2", "wan-video"),
+    "ltx": ("ltx", "ltx-video", "ltx2"),
+    "hunyuan": ("hunyuan", "hunyuanvideo", "hunyuan-image"),
 }
-HF_BASE_LABELS = {"sdxl": "SDXL", "sd15": "SD 1.5", "flux": "FLUX",
+HF_BASE_LABELS = {"sdxl": "SDXL", "sd15": "SD 1.5", "sd3": "SD 3 / 3.5", "flux": "FLUX",
                   "pony": "Pony", "illustrious": "Illustrious",
-                  "qwen-image": "Qwen Image", "z-image": "Z-Image"}
+                  "qwen-image": "Qwen Image", "z-image": "Z-Image",
+                  "wan": "Wan Video", "ltx": "LTX Video", "hunyuan": "Hunyuan"}
 
 def huggingface_base_family(model):
     """Best-effort family classification. Unknown is intentionally not a match."""

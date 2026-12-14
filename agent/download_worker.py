@@ -68,6 +68,8 @@ def download_file(session, job, roots, report_progress, directory=None):
         directory = existing_folder(Path(roots[0]).resolve(strict=True), parent, family)
         directory.mkdir(parents=True, exist_ok=True)
     else:
+        if not job.get("path"):
+            raise ValueError("Missing target path")
         directory = allowed_file(job["path"], roots).parent
     name = job["file_name"]
     if not SAFE_NAME.fullmatch(name or "") or Path(name).name != name:
@@ -126,6 +128,8 @@ def pull_ollama(session, ollama_url, name, report_progress=lambda done: None):
                 event = json.loads(line)
             except ValueError as exc:
                 raise ValueError("Ollama returned an invalid pull response") from exc
+            if not isinstance(event, dict):
+                raise ValueError("Ollama returned an invalid pull response")
             if event.get("error"):
                 raise ValueError("Ollama pull failed: " + str(event["error"])[:250])
             status = event.get("status")
@@ -167,6 +171,8 @@ def _lemonade_stream(response, report_progress):
         try:
             data = json.loads(line[5:].strip())
         except ValueError:
+            continue
+        if not isinstance(data, dict):
             continue
         if event == "error":
             raise ValueError("Lemonade pull failed: " + str(data.get("error") or data.get("message") or "unknown error")[:250])
@@ -312,7 +318,7 @@ def download_llamacpp(session, job, models_dir, restart_command, report_progress
         raise ValueError("llama.cpp is not set up on this PC: set llamacpp_models_dir in the agent's config")
     directory = Path(models_dir).resolve(strict=True)
     existing = directory / (job.get("file_name") or "")
-    if (job.get("file_name", "").startswith("mmproj-") and job.get("expected_sha") and existing.is_file()
+    if ((job.get("file_name") or "").startswith("mmproj-") and job.get("expected_sha") and existing.is_file()
             and not existing.is_symlink() and existing.parent == directory and sha256_file(existing) == job["expected_sha"]):
         return job["expected_sha"], str(existing)  # this model's projector is already here (a re-download)
     sha, path = download_file(session, job, [], report_progress, directory=directory)
@@ -374,7 +380,7 @@ def process_one(session, server, token, agent, roots, ollama_url, lemonade_url=L
                 session, job, llamacpp_dir, llamacpp_restart, report_progress)
         else:
             result["sha256"], result["result_path"] = download_file(session, job, roots, report_progress)
-    except (OSError, ValueError, requests.RequestException) as exc:
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, requests.RequestException) as exc:
         result["error"] = str(exc)[:300]
     post_result(session, base + job["id"] + "/result", headers, result)
     return True

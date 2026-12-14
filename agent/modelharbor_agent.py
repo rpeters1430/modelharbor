@@ -21,6 +21,7 @@ from hash_cache import fill_hashes
 from hardware import detect as detect_hardware
 import download_worker
 import convert_worker
+import benchmark_worker
 from status import NullReporter, Reporter, acquire_lock, release_lock
 
 LOG = logging.getLogger("modelharbor")
@@ -62,17 +63,17 @@ def post_inventory(session, server, token, device, models):
         json={"device": device, "models": models}, timeout=120)
     response.raise_for_status()
 
-def sync(cfg, token, dry_run=False):
+def sync(cfg, token, dry_run=False, config_path=DEFAULT_CONFIG):
     """One inventory sync with dashboard progress; skipped if another sync holds the lock."""
     device = cfg.get("device") or socket.gethostname()
-    lock = DEFAULT_CONFIG.with_name("sync.lock")
+    lock = Path(config_path).with_name("sync.lock")
     if not dry_run and not acquire_lock(lock):
         LOG.info("Another sync is already running; skipping")
         return
     with requests.Session() as session:
         reporter = NullReporter() if dry_run else Reporter(session, cfg["server"], token, device)
         try:
-            run_once(cfg, token, dry_run, reporter, None if dry_run else lock)
+            run_once(cfg, token, dry_run, reporter, None if dry_run else lock, config_path=config_path)
         except Exception as exc:
             reporter.update("error", message=str(exc)[:300])
             raise
@@ -80,7 +81,7 @@ def sync(cfg, token, dry_run=False):
             if not dry_run:
                 release_lock(lock)
 
-def run_once(cfg, token, dry_run=False, reporter=None, lock=None):
+def run_once(cfg, token, dry_run=False, reporter=None, lock=None, config_path=DEFAULT_CONFIG):
     reporter = reporter or NullReporter()
     device = cfg.get("device") or socket.gethostname()
     server = cfg["server"]
@@ -119,7 +120,7 @@ def run_once(cfg, token, dry_run=False, reporter=None, lock=None):
                         os.utime(lock)
                     except OSError:
                         pass
-            fill_hashes(comfy + (llamacpp or []), cfg.get("hash_cache") or DEFAULT_CONFIG.with_name("hashes.json"), progress=hashing)
+            fill_hashes(comfy + (llamacpp or []), cfg.get("hash_cache") or Path(config_path).with_name("hashes.json"), progress=hashing)
         ollama = None
         if cfg.get("ollama_enabled", True):
             try:
@@ -264,7 +265,7 @@ def _lane(name, interval, steps, stop):
                 stop.wait(interval)
 
 
-def worker_lanes(cfg, token):
+def worker_lanes(cfg, token, config_path=DEFAULT_CONFIG):
     """{lane name: [(label, step)]}. Long jobs get their own lane, so a multi-hour download or conversion
     never holds up a hash check, a delete or a scan requested from the dashboard."""
     device = (cfg.get("device") or socket.gethostname()) + ":comfyui"
@@ -276,7 +277,7 @@ def worker_lanes(cfg, token):
                           headers={"X-ModelHarbor-Token": token}, timeout=20)
         if res.ok and res.json().get("scan"):
             LOG.info("Scan requested from the dashboard")
-            sync(cfg, token)
+            sync(cfg, token, config_path=config_path)
         return False  # not a queue to drain
 
     # A scan can hash new files for many minutes, so it never shares a lane with deletes and cleanups.
@@ -304,10 +305,23 @@ def worker_lanes(cfg, token):
             cfg.get("llamaserver_enabled", False)))]
     if cfg.get("converts_enabled", True):
         lanes["converts"] = [("Conversion", lambda s: convert_worker.process_convert(s, server, token, agent, roots, cfg))]
+    if cfg.get("benchmarks_enabled", True):
+        bench_urls = {
+            "ollama": cfg.get("ollama_url", "http://127.0.0.1:11434"),
+            "llamacpp": cfg.get("llamacpp_url", llamacpp_scan.DEFAULT_URL),
+            "llamaserver": cfg.get("llamaserver_url", llamaserver_scan.DEFAULT_URL),
+            "lmstudio": cfg.get("lmstudio_url", "http://127.0.0.1:1234"),
+            "lemonade": cfg.get("lemonade_url", lemonade_scan.DEFAULT_URL),
+            "unsloth": cfg.get("unsloth_url", "http://127.0.0.1:8888"),
+            "llamaserver_key": os.environ.get("LLAMASERVER_API_KEY"),
+            "lemonade_key": os.environ.get("LEMONADE_API_KEY"),
+            "lmstudio_key": os.environ.get("LMSTUDIO_API_KEY"),
+        }
+        lanes["benchmarks"] = [("Benchmark", lambda s: benchmark_worker.process_one(s, server, token, agent, bench_urls))]
     return lanes
 
 
-def run_hash_worker(cfg, token, stop=None):
+def run_hash_worker(cfg, token, stop=None, config_path=DEFAULT_CONFIG):
     """Continuous worker for dashboard requests: scans, hash checks, deletes, downloads and conversions,
     each kind on its own thread."""
     if not cfg.get("hash_verification_enabled", True):
@@ -315,8 +329,9 @@ def run_hash_worker(cfg, token, stop=None):
         return
     interval = max(10, int(cfg.get("hash_poll_seconds", 20)))
     stop = stop or threading.Event()
+    lanes = worker_lanes(cfg, token) if config_path == DEFAULT_CONFIG else worker_lanes(cfg, token, config_path=config_path)
     threads = [threading.Thread(target=_lane, args=(name, interval, steps, stop), name="lane-" + name, daemon=True)
-               for name, steps in worker_lanes(cfg, token).items()]
+               for name, steps in lanes.items()]
     for thread in threads:
         thread.start()
     try:
@@ -341,12 +356,12 @@ def main():
     if args.hash_worker:
         if args.dry_run or args.once:
             p.error("--hash-worker runs continuously and cannot use --once or --dry-run")
-        run_hash_worker(cfg,token)
+        run_hash_worker(cfg, token, config_path=args.config)
         return
     interval = max(300, int(cfg.get("sync_interval_seconds", 1800)))
     while True:
         try:
-            sync(cfg, token, args.dry_run)
+            sync(cfg, token, args.dry_run, config_path=args.config)
         except (requests.RequestException, OSError, ValueError) as exc:
             LOG.error("Sync failed (will retry): %s", exc)
         if args.once or args.dry_run:

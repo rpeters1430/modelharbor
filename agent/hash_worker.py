@@ -11,14 +11,29 @@ def allowed_file(path, roots):
         raise ValueError("Missing model file or symbolic link")
     resolved = target.resolve(strict=True)
     for root in roots:
-        parent = Path(root).resolve(strict=True)
+        root_path = Path(root)
+        parent = root_path.resolve(strict=True)
         if resolved == parent:
             continue
         try:
             resolved.relative_to(parent)
             return target
         except ValueError:
+            pass
+        # scan() follows top-level symlinked model folders (e.g. ComfyUI/models/loras -> /mnt/loras),
+        # while skipping nested symlinks below them. Allow files whose only symlink is that top-level folder.
+        try:
+            rel_to_root = target.relative_to(root_path)
+        except ValueError:
             continue
+        if len(rel_to_root.parts) >= 2:
+            top = root_path / rel_to_root.parts[0]
+            if top.is_symlink() and top.is_dir():
+                try:
+                    if target.relative_to(top) == resolved.relative_to(top.resolve(strict=True)):
+                        return target
+                except (OSError, ValueError):
+                    pass
     raise ValueError("Requested file is outside approved ComfyUI model roots")
 
 def hash_requested_model(job, roots):

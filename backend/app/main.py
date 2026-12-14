@@ -19,7 +19,7 @@ from .hf_repository import list_model_files, validate_repo
 from .hf_inspect import inspect_huggingface, recommend_primary
 from .suggest_matches import suggest_matches, link_huggingface
 from . import gguf_meta
-from . import browse, converts, deletes, downloads, fit, civitai_credentials, llamaserver, workflow_audit
+from . import benchmarks, browse, converts, deletes, downloads, fit, civitai_credentials, llamaserver, workflow_audit
 from .sources import CIVITAI_HOSTS, _civitai_model, _file_sha, fetch
 from .sources import annotate, ignore_key, civitai_check, civitai_link, civitai_unlink, civitai_versions, ensure_tables as ensure_source_tables, start_worker
 from .hash_matches import ensure_tables, queue_job, claim_job, finish_job, get_job, select_match, selected_for_inventory
@@ -253,6 +253,7 @@ def _migrate(db):
     civitai_credentials.ensure_tables(db)
     deletes.ensure_tables(db)
     converts.ensure_tables(db)
+    benchmarks.ensure_tables(db)
     db.commit()
 
 class WorkflowAuditRequest(BaseModel):
@@ -432,6 +433,28 @@ def _hardware(db, agent, column="hardware"):
     row = db.execute(f"SELECT {column} FROM agent_heartbeats WHERE device=?", (agent,)).fetchone() if agent else None
     return json.loads(row[0]) if row and row[0] else None
 
+def _custom_hardware(vram_gb: float | None, ram_gb: float | None, vendor: str | None, gpu: str | None = None):
+    if vram_gb is None and ram_gb is None:
+        return None
+    v = (vendor or "other").lower()
+    if v not in ("nvidia", "amd", "intel", "other"):
+        v = "other"
+    return {
+        "gpu": gpu or (f"{vram_gb:g} GB {v.upper()}" if vram_gb else "Custom PC"),
+        "vendor": v,
+        "vram_bytes": int(max(0.0, vram_gb or 0.0) * fit.GB),
+        "ram_bytes": int(max(0.0, ram_gb or 0.0) * fit.GB),
+    }
+
+@app.get("/api/hardware/guide")
+def hardware_guide_endpoint(vram_gb: float = Query(default=0, ge=0, le=1024),
+                            ram_gb: float = Query(default=16, ge=0, le=4096),
+                            vendor: str = Query(default="nvidia"),
+                            gpu: str = Query(default="", max_length=120),
+                            x_modelharbor_token: str | None = Header(default=None)):
+    authorize(x_modelharbor_token)
+    return fit.hardware_guide(vram_gb, ram_gb, vendor, gpu or None)
+
 def _llm_hardware(db, agent):
     """Hardware reported for a remote LLM runtime, when the agent can identify it."""
     return _hardware(db, agent, "lemonade") or _hardware(db, agent, "lmstudio")
@@ -497,6 +520,7 @@ def take_scan_request(device: str, x_modelharbor_token: str | None = Header(defa
     now = int(time.time())
     with closing(connect()) as db:
         with db:
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT scan_requested_at FROM agent_status WHERE device=?", (device,)).fetchone()
             db.execute("""INSERT INTO agent_status (device,phase,worker_seen) VALUES (?,'idle',?)
                 ON CONFLICT(device) DO UPDATE SET worker_seen=excluded.worker_seen,scan_requested_at=NULL""",
@@ -517,11 +541,17 @@ def _gguf_shape(repo, files):
 @app.get("/api/huggingface/repository")
 def huggingface_repository(repo: str, q: str = "", agent: str = "",
                            context: int = Query(default=fit.DEFAULT_CONTEXT, ge=512, le=1_048_576),
+                           vram_gb: float | None = Query(default=None, ge=0, le=1024),
+                           ram_gb: float | None = Query(default=None, ge=0, le=4096),
+                           vendor: str | None = Query(default=None),
                            x_modelharbor_token: str | None = Header(default=None)):
     authorize(x_modelharbor_token)
+    custom = _custom_hardware(vram_gb, ram_gb, vendor)
     with closing(connect()) as db:
-        shas, hw, llm_hw, lmstudio_hw = browse.local_shas(db), _hardware(db, agent), _llm_hardware(db, agent), _hardware(db, agent, "lmstudio")
+        shas, hw, llm_hw, lmstudio_hw = browse.local_shas(db), custom or _hardware(db, agent), custom or _llm_hardware(db, agent), custom or _hardware(db, agent, "lmstudio")
         runtime_hw = _runtime_hardware(db, agent)
+    if custom:
+        runtime_hw = {k: (v or custom) for k, v in runtime_hw.items()}
     listing = browse.mark_huggingface(list_model_files(repo, q), shas)
     shape = _gguf_shape(repo, listing["files"])
     listing = fit.annotate_listing(listing, hw, llm_hw, lmstudio_hw, runtime_hw, context, shape and shape["kv_bytes_per_token"],
@@ -532,15 +562,21 @@ def huggingface_repository(repo: str, q: str = "", agent: str = "",
 @app.get("/api/huggingface/inspect")
 def huggingface_inspect(url: str, agent: str = "",
                         context: int = Query(default=fit.DEFAULT_CONTEXT, ge=512, le=1_048_576),
+                        vram_gb: float | None = Query(default=None, ge=0, le=1024),
+                        ram_gb: float | None = Query(default=None, ge=0, le=4096),
+                        vendor: str | None = Query(default=None),
                         x_modelharbor_token: str | None = Header(default=None)):
     authorize(x_modelharbor_token)
     try:
         data = inspect_huggingface(url)
     except (OSError, ValueError) as exc:
         raise HTTPException(502, f"Hugging Face is unavailable right now: {exc}") from exc
+    custom = _custom_hardware(vram_gb, ram_gb, vendor)
     with closing(connect()) as db:
-        shas, hw, llm_hw = browse.local_shas(db), _hardware(db, agent), _llm_hardware(db, agent)
-        lmstudio_hw, runtime_hw = _hardware(db, agent, "lmstudio"), _runtime_hardware(db, agent)
+        shas, hw, llm_hw = browse.local_shas(db), custom or _hardware(db, agent), custom or _llm_hardware(db, agent)
+        lmstudio_hw, runtime_hw = custom or _hardware(db, agent, "lmstudio"), _runtime_hardware(db, agent)
+    if custom:
+        runtime_hw = {k: (v or custom) for k, v in runtime_hw.items()}
     # Reading the header costs one small ranged request; only worth it for a model an LLM server runs.
     shape = _gguf_shape(data["repository"], data["files"]) if data.get("model_type") == "LLM" else None
     data["gguf"], data["context"] = shape, context
@@ -745,12 +781,13 @@ def civitai_check_file(device: str, path: str, q: str, host: str = "",
         raise HTTPException(502, "Civitai is unavailable right now") from exc
 
 @app.get("/api/civitai/models/{model_id}")
-def civitai_model_versions(model_id: int, device: str, path: str, x_modelharbor_token: str | None = Header(default=None)):
+def civitai_model_versions(model_id: int, device: str, path: str, host: str | None = None,
+                           x_modelharbor_token: str | None = Header(default=None)):
     authorize(x_modelharbor_token)
     with closing(connect()) as db:
         sha, weights, _ = _local_hashes(db, device, path)
     try:
-        result = civitai_versions(model_id, sha, weights=weights)
+        result = civitai_versions(model_id, sha, weights=weights, host=host)
     except (OSError, ValueError) as exc:
         raise HTTPException(502, "Civitai is unavailable right now") from exc
     if not result:
@@ -889,10 +926,15 @@ def modelscope_repository(repo: str, agent: str = "", x_modelharbor_token: str |
 
 @app.get("/api/browse/civitai")
 def browse_civitai(q: str = "", type: str = "", base: str = "", sort: str = "Most Downloaded", cursor: str = "",
-                   agent: str = "", host: str = "", x_modelharbor_token: str | None = Header(default=None)):
+                   agent: str = "", host: str = "",
+                   vram_gb: float | None = Query(default=None, ge=0, le=1024),
+                   ram_gb: float | None = Query(default=None, ge=0, le=4096),
+                   vendor: str | None = Query(default=None),
+                   x_modelharbor_token: str | None = Header(default=None)):
     authorize(x_modelharbor_token)
+    custom = _custom_hardware(vram_gb, ram_gb, vendor)
     with closing(connect()) as db:
-        shas, hw = browse.local_shas(db), _hardware(db, agent)
+        shas, hw = browse.local_shas(db), custom or _hardware(db, agent)
     try:
         return browse.search_civitai(q, type, base, sort, cursor, shas, hw=hw, host=host or None)
     except (OSError, ValueError) as exc:
@@ -1192,6 +1234,56 @@ class MatchIgnore(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
     ignored: bool
 
+
+class BenchmarkRequest(BaseModel):
+    device: str = Field(min_length=1, max_length=100)
+    path: str = Field(min_length=1, max_length=4096)
+    prompt: str | None = Field(default=None, max_length=1000)
+
+
+class BenchmarkResult(BaseModel):
+    agent: str = Field(min_length=1, max_length=100)
+    tokens_per_sec: float | None = Field(default=None, ge=0)
+    ttft_ms: float | None = Field(default=None, ge=0)
+    prompt_tokens_per_sec: float | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    duration_ms: int | None = Field(default=None, ge=0)
+    error: str | None = Field(default=None, max_length=300)
+
+
+@app.get("/api/benchmarks")
+def list_benchmarks_endpoint(device: str = "", path: str = "", x_modelharbor_token: str | None = Header(default=None)):
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        return {"benchmarks": benchmarks.list_benchmarks(db, device or None, path or None)}
+
+
+@app.post("/api/benchmarks", status_code=202)
+def create_benchmark_endpoint(payload: BenchmarkRequest, x_modelharbor_token: str | None = Header(default=None)):
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        with db:
+            return benchmarks.create(db, payload.device, payload.path, payload.prompt)
+
+
+@app.get("/api/benchmarks/next")
+def next_benchmark_endpoint(agent: str, x_modelharbor_token: str | None = Header(default=None)):
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        with db:
+            return {"job": benchmarks.claim(db, agent)}
+
+
+@app.post("/api/benchmarks/{job_id}/result")
+def finish_benchmark_endpoint(job_id: str, payload: BenchmarkResult, x_modelharbor_token: str | None = Header(default=None)):
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        with db:
+            return benchmarks.finish(
+                db, job_id, payload.agent, payload.tokens_per_sec, payload.ttft_ms,
+                payload.prompt_tokens_per_sec, payload.output_tokens, payload.duration_ms, payload.error,
+            )
+
 @app.post("/api/match-ignore")
 def match_ignore(payload: MatchIgnore, x_modelharbor_token: str | None = Header(default=None)):
     """Mark a file as local only (not on any site) or put it back on the Unmatched list. Keyed by hash,
@@ -1199,10 +1291,11 @@ def match_ignore(payload: MatchIgnore, x_modelharbor_token: str | None = Header(
     authorize(x_modelharbor_token)
     with closing(connect()) as db:
         with db:
-            if payload.device.endswith(":lemonade"):
-                if not db.execute("SELECT 1 FROM models WHERE device=? AND path=?", (payload.device, payload.path)).fetchone():
+            if payload.device.endswith((":lemonade", ":lmstudio", ":unsloth", ":llamaserver")):
+                row = db.execute("SELECT sha256 FROM models WHERE device=? AND path=?", (payload.device, payload.path)).fetchone()
+                if not row:
                     raise HTTPException(404, "Model not found in inventory")
-                sha = ignore_key(payload.device, payload.path, None)
+                sha = ignore_key(payload.device, payload.path, row[0])
             else:
                 sha = _local_sha(db, payload.device, payload.path)
             if payload.ignored:
