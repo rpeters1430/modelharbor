@@ -8,7 +8,7 @@ Launch LM Studio and start the server from the **Developer** page, or run `lms s
 
 ## Enable inventory
 
-In `agent/config.json`, enable LM Studio and set the base URL. The default is for LM Studio and the ModelHarbor agent to run on the same PC:
+In the agent's `agent.json`, enable LM Studio and set the base URL. The default is for LM Studio and the ModelHarbor agent to run on the same PC:
 
 ```json
 {
