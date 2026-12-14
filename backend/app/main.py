@@ -53,9 +53,9 @@ async def revalidate_dashboard(request, call_next):
 # Routes the PC's agents call: report inventory and status, claim jobs, and report their progress and results.
 AGENT_ROUTES = re.compile(r"^(?:POST /api/(?:inventory|agents/heartbeat|agents/status)"
                           r"|GET /api/agents/[^/]+/scan-request"
-                          r"|GET /api/(?:hash-jobs|downloads|converts|deletes)/next"
+                          r"|GET /api/(?:hash-jobs|downloads|converts|deletes|benchmarks)/next"
                           r"|GET /api/downloads/cleanup-next"
-                          r"|POST /api/(?:hash-jobs|downloads|converts|deletes)/[^/]+/result"
+                          r"|POST /api/(?:hash-jobs|downloads|converts|deletes|benchmarks)/[^/]+/result"
                           r"|POST /api/downloads/[^/]+/(?:progress|cleanup-result))$")
 # Read-only requests a viewer token may make besides GETs: analysing a workflow stores nothing.
 VIEWER_POSTS = {"/api/workflows/audit"}
