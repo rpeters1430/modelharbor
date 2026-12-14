@@ -35,15 +35,42 @@ def acquire_lock(path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        if time.time() - path.stat().st_mtime > STALE_LOCK_SECONDS:
-            path.unlink()
-    except FileNotFoundError:
-        pass
-    try:
         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
         return True
     except FileExistsError:
+        pass
+    try:
+        if time.time() - path.stat().st_mtime <= STALE_LOCK_SECONDS:
+            return False
+    except FileNotFoundError:
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return True
+        except FileExistsError:
+            return False
+    reclaim = path.with_name(path.name + ".reclaim")
+    try:
+        if time.time() - reclaim.stat().st_mtime > 60:
+            reclaim.unlink(missing_ok=True)
+    except FileNotFoundError:
+        pass
+    try:
+        os.close(os.open(reclaim, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
         return False
+    try:
+        try:
+            if time.time() - path.stat().st_mtime > STALE_LOCK_SECONDS:
+                path.unlink(missing_ok=True)
+        except FileNotFoundError:
+            pass
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return True
+        except FileExistsError:
+            return False
+    finally:
+        reclaim.unlink(missing_ok=True)
 
 def release_lock(path):
     Path(path).unlink(missing_ok=True)

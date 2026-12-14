@@ -40,7 +40,7 @@ $("workflow-check").onclick=async()=>{
    row.append(text("span"," · "+dep.status.replace("_"," ")+" · "+dep.nodes.join(", "),"model-sub"));
    if(dep.status==="missing"){
     const find=text("button","Find in Browse","repo-action");find.type="button";
-    find.onclick=()=>{$("browse-q").value=dep.name.replace(/\.[^.]+$/,"").replace(/[_-]+/g," ");$("browse-go").click();};
+    find.onclick=()=>{if(["llamacpp","ollama"].includes($("browse-provider").value)){$("browse-provider").value="civitai";syncBrowseFilters();}$("browse-q").value=dep.name.replace(/\.[^.]+$/,"").replace(/[_-]+/g," ");$("browse-go").click();};
     row.append(find);
    }
    target.append(row);
@@ -51,7 +51,8 @@ $("workflow-check").onclick=async()=>{
 };
 const fmt = n => { if (!Number.isFinite(n)) return "—"; if (n === 0) return "0 B"; const u = ["B","KB","MB","GB","TB","PB"]; const i = Math.min(Math.floor(Math.log(n)/Math.log(1000)),u.length-1); return (n/Math.pow(1000,i)).toFixed(i ? 1 : 0)+" "+u[i]; };
 const text = (tag,value,cls) => { const e=document.createElement(tag); e.textContent=value; if(cls)e.className=cls; return e; };
-function showNotice(message){ $("notice").textContent=message; $("notice").hidden=!message; }
+let noticeTimer=null;
+function showNotice(message){ clearTimeout(noticeTimer); $("notice").textContent=message; $("notice").hidden=!message; if(message)noticeTimer=setTimeout(()=>{$("notice").hidden=true;},4500); }
 // A viewer token (MODELHARBOR_VIEWER_TOKEN) can look but not change anything; the NAS refuses its actions.
 let readOnly=false;
 function setStatus(online){ $("status").textContent=online?(readOnly?"● Connected · read-only":"● Connected"):"● Disconnected"; $("status").classList.toggle("online",online); $("status").title=online&&readOnly?"This token can view the dashboard but not download, delete or change anything":""; }
@@ -61,10 +62,10 @@ const VIEWS=["overview","library","browse","convert","devices"];
 function switchView(next){view=next;if(location.hash.slice(1)!==next)location.hash=next;document.querySelector(".stats").hidden=next!=="overview";document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("active",b.dataset.view===next));document.querySelectorAll(".view").forEach(e=>e.hidden=e.id!==next+"-view");$("heading").textContent=({overview:"Model overview",library:"Model library",browse:"Browse models",convert:"Convert models",devices:"Connected sources"})[next];}
 let currentModel=null;
 function reopen(){const fresh=models.find(x=>x.device===currentModel.device&&x.path===currentModel.path);if(fresh)details(fresh);}
-async function showCivitaiVersions(item,target){
+async function showCivitaiVersions(item,target,host="civitai.com"){
  const m=currentModel;target.replaceChildren(text("p","Loading versions…","muted"));
  try{
-  const data=await apiRequest("/api/civitai/models/"+encodeURIComponent(item.id)+"?device="+encodeURIComponent(m.device)+"&path="+encodeURIComponent(m.path));
+  const data=await apiRequest("/api/civitai/models/"+encodeURIComponent(item.id)+"?"+new URLSearchParams({device:m.device,path:m.path,host}));
   target.replaceChildren(text("p","Pick the file you have. ✓ marks a file that is yours: identical, or the same weights with different file info.","muted"));
   data.versions.forEach(v=>{
    target.append(text("strong",v.name+(v.base_model?" · "+v.base_model:"")+(v.published_at?" · "+v.published_at.slice(0,10):""),"version-name"));
@@ -101,7 +102,7 @@ async function checkCivitai(q,target,host="civitai.com"){
   const row=document.createElement("a");row.className="provider-result";row.href=x.url;row.target="_blank";row.rel="noopener noreferrer";
   row.append(text("strong",x.name),text("span",(VERDICT_TEXT[x.best]||"✗ Not your file"+(x.sizes.length?": its files are "+x.sizes.map(fmt).join(", ")+"; yours is "+fmt(m.size_bytes):""))+" · opens site ↗","model-sub"));
   target.append(row);
-  if(!found.length){const b=text("button","Link anyway (only if I converted this model myself)","repo-action");b.type="button";const picker=text("div","","version-picker");b.addEventListener("click",()=>showCivitaiVersions(x,picker));target.append(b,picker);}
+  if(!found.length){const b=text("button","Link anyway (only if I converted this model myself)","repo-action");b.type="button";const picker=text("div","","version-picker");b.addEventListener("click",()=>showCivitaiVersions(x,picker,host));target.append(b,picker);}
  });
 }
 async function searchProvider(){
@@ -234,7 +235,23 @@ $("repo-filter").addEventListener("input",displayRepoFiles);
 const isLlmServer=m=>m.kind.startsWith("lemonade/")||m.kind.startsWith("lmstudio/")||m.kind.startsWith("unsloth/");
 const isUnmatched=m=>(!!m.sha256||isLlmServer(m))&&!m.source&&!m.hard_link&&!m.kind.startsWith("ollama/")&&!m.match_ignored;
 const modelSize=m=>(m.runtime_meta?.size_estimated?"~":"")+fmt(m.size_bytes);
-function modelRow(m){const b=text("button","", "model");b.type="button";b.append(text("span","◈","glyph"));const info=text("span","","model-text");info.append(text("div",m.name,"model-name"),text("div",m.kind+" · "+m.device+" · "+modelSize(m)+(m.possible_duplicate?(m.duplicate_verified?" · Duplicate":" · Possible duplicate"):"")+(m.hard_link?(isLlmServer(m)?" · Alias":" · Hard link"):"")+(m.source?" · ✓ "+providerName(m.source.provider):"")+(m.update?" · ⬆ Update":"")+(isUnmatched(m)?" · Unmatched":"")+(m.match_ignored?" · Local only":""),"model-sub"));b.append(info,text("span","›","chevron"));b.addEventListener("click",()=>details(m));return b;}
+function modelRow(m){
+ const b=text("button","","model");b.type="button";b.append(text("span","◈","glyph"));
+ const info=text("span","","model-text");
+ info.append(text("div",m.name,"model-name"),text("div",m.kind+" · "+m.device+" · "+modelSize(m),"model-sub"));
+ const pills=text("div","","model-pills");
+ const rt=m.device.includes(":")?m.device.split(":").pop():"";
+ if(rt)pills.append(text("span",providerName(rt),"pill pill-runtime"));
+ if(m.runtime_meta&&(["loaded","loading"].includes(m.runtime_meta.status)||(Array.isArray(m.runtime_meta.loaded_instances)&&m.runtime_meta.loaded_instances.length)))pills.append(text("span","● Loaded","pill pill-loaded"));
+ if(m.source)pills.append(text("span","✓ "+providerName(m.source.provider),"pill pill-verified"));
+ if(m.update)pills.append(text("span","⬆ Update","pill pill-update"));
+ if(isUnmatched(m))pills.append(text("span","Unmatched","pill pill-warn"));
+ if(m.match_ignored)pills.append(text("span","Local only","pill pill-muted"));
+ if(m.possible_duplicate)pills.append(text("span",m.duplicate_verified?"Duplicate":"Possible duplicate","pill pill-warn"));
+ if(m.hard_link)pills.append(text("span",isLlmServer(m)?"Alias":"Hard link","pill pill-muted"));
+ if(pills.childElementCount)info.append(pills);
+ b.append(info,text("span","›","chevron"));b.addEventListener("click",()=>details(m));return b;
+}
 function fill(target,items,empty){target.replaceChildren();if(!items.length)target.append(text("p",empty,"muted"));else items.forEach(m=>target.append(modelRow(m)));}
 const providerName=p=>({civitai:"Civitai",huggingface:"Hugging Face",modelscope:"ModelScope",ollama:"Ollama",lemonade:"Lemonade",lmstudio:"LM Studio",llamacpp:"llama.cpp",llamaserver:"llama-server",unsloth:"Unsloth"})[p]||p;
 function linkRow(dl,label,caption,url){const a=document.createElement("a");a.href=url;a.target="_blank";a.rel="noopener noreferrer";a.textContent=caption;const dd=document.createElement("dd");dd.append(a);dl.append(text("dt",label),dd);}
@@ -392,7 +409,7 @@ function renderCompanionWarning(m){
  box.append(text("span","⚠️ Requires a "+fam+" base model. You don't have a "+fam+" checkpoint or diffusion model installed yet."));
  const findBtn=text("button","Find "+fam+" checkpoints ↗");findBtn.type="button";
  findBtn.onclick=()=>{
-  $("detail-dialog").close();switchView("browse");$("browse-provider").value="civitai";$("browse-type").value="Checkpoint";$("browse-base").value="";$("browse-q").value=fam;browseSearch(false);
+  $("detail-dialog").close();switchView("browse");$("browse-provider").value="civitai";syncBrowseFilters();$("browse-type").value="Checkpoint";$("browse-base").value="";$("browse-q").value=fam;browseSearch(false);
  };
  box.append(findBtn);
 }
@@ -468,16 +485,25 @@ async function queueLmStudioAction(model,action,instanceId,contextLength,status)
  status.textContent="Sending request to the PC's agent…";
  try{
   let job=await apiRequest("/api/lmstudio/actions","POST",{device:model.device,path:model.path,action,instance_id:instanceId||null,context_length:contextLength||null});
-  const poll=async()=>{
-   status.textContent=job.state==="queued"?"Waiting for the PC's agent…":"LM Studio is processing the request…";
-   if(job.state==="queued"||job.state==="running"){
-    setTimeout(async()=>{try{job=(await apiRequest("/api/downloads")).find(x=>x.id===job.id)||job;poll();}catch(err){status.textContent=err.message;}},2500);return;
-   }
-   if(job.state==="failed"){status.textContent="LM Studio request failed: "+(job.error||"unknown error");return;}
-   status.textContent=action==="load"?"Model loaded in LM Studio.":"Model unloaded from LM Studio.";
-   await refresh();const fresh=models.find(x=>x.device===model.device&&x.path===model.path);if(fresh&&$("detail-dialog").open)details(fresh);
-  };
-  poll();
+  await new Promise(resolve=>{
+   const poll=async()=>{
+    if(!$("detail-dialog").open||!currentModel||currentModel.device!==model.device||currentModel.path!==model.path){resolve();return;}
+    status.textContent=job.state==="queued"?"Waiting for the PC's agent…":"LM Studio is processing the request…";
+    if(job.state==="queued"||job.state==="running"){
+     setTimeout(async()=>{
+      if(!$("detail-dialog").open||!currentModel||currentModel.device!==model.device||currentModel.path!==model.path){resolve();return;}
+      try{job=(await apiRequest("/api/downloads")).find(x=>x.id===job.id)||job;poll();}
+      catch(err){status.textContent=err.message;resolve();}
+     },2500);
+     return;
+    }
+    if(job.state==="failed"){status.textContent="LM Studio request failed: "+(job.error||"unknown error");resolve();return;}
+    status.textContent=action==="load"?"Model loaded in LM Studio.":"Model unloaded from LM Studio.";
+    await refresh();const fresh=models.find(x=>x.device===model.device&&x.path===model.path);if(fresh&&$("detail-dialog").open&&currentModel&&currentModel.device===model.device&&currentModel.path===model.path)details(fresh);
+    resolve();
+   };
+   poll();
+  });
  }catch(err){status.textContent=err.message;}
 }
 // llama-server router mode: load or unload a GGUF from its models folder through the PC's agent.
@@ -515,11 +541,56 @@ function renderLmStudio(m){
  const status=text("p",runtime&&runtime.status==="unavailable"?(runtime.error||"LM Studio is unavailable"):"","muted");box.append(status);
  if(!runtimeAgent||!runtimeAgent.online||!runtime||runtime.status!=="connected"){box.append(text("p","LM Studio actions are unavailable until the PC's agent reconnects.","muted"));return;}
  if(loaded.length){
-  loaded.forEach(instance=>{const row=text("div","","runtime-action-row");row.append(text("span","Loaded"+(instance.context_length?" · "+Number(instance.context_length).toLocaleString()+" context":""),"model-sub"));const button=text("button","Unload","repo-action");button.type="button";button.addEventListener("click",()=>queueLmStudioAction(m,"unload",instance.id,null,status));row.append(button);box.append(row);});
+  loaded.forEach(instance=>{const row=text("div","","runtime-action-row");row.append(text("span","Loaded"+(instance.context_length?" · "+Number(instance.context_length).toLocaleString()+" context":""),"model-sub"));const button=text("button","Unload","repo-action");button.type="button";button.addEventListener("click",()=>{button.disabled=true;queueLmStudioAction(m,"unload",instance.id,null,status).finally(()=>{button.disabled=false;});});row.append(button);box.append(row);});
  }else{
   const max=Number(meta.max_context_length)||0;
   if(!max){box.append(text("p","LM Studio did not report a maximum context length, so ModelHarbor cannot safely load this model.","muted"));return;}
   const row=text("div","","runtime-action-row"),label=document.createElement("label");label.textContent="Context length";const input=document.createElement("input");input.type="number";input.min="1";input.max=String(max);input.step="1";input.value=String(Math.min(8192,max));input.setAttribute("aria-label","Context length");const button=text("button","Load in LM Studio","primary");button.type="button";button.addEventListener("click",()=>{const value=Number(input.value);if(!Number.isInteger(value)||value<1||value>max){status.textContent="Enter a context length from 1 to "+max.toLocaleString()+".";return;}button.disabled=true;queueLmStudioAction(m,"load",null,value,status).finally(()=>{button.disabled=false;});});row.append(label,input,button);box.append(row);
+ }
+}
+function renderBenchmarkBox(m){
+ const box=$("benchmark-box");box.replaceChildren();
+ const isLlm=isLlmServer(m)||/^(ollama|lemonade|lmstudio|llamacpp|llamaserver|unsloth)\//i.test(m.kind||"");
+ box.hidden=!isLlm;if(box.hidden)return;
+ box.append(text("h3","Benchmark","section-title"));
+ const status=text("p","Measure generation speed (tok/s) and time to first token on your PC.","muted");
+ const resultsEl=text("div","","model-list");
+ const loadHistory=async()=>{
+  try{
+   const data=await apiRequest("/api/benchmarks?"+new URLSearchParams({device:m.device,path:m.path}));
+   resultsEl.replaceChildren();
+   const rows=data.benchmarks||[];
+   if(!rows.length){resultsEl.append(text("p","No benchmarks recorded yet.","muted"));return;}
+   rows.slice(0,5).forEach(b=>{
+    const line=b.state==="done"
+     ? [b.tokens_per_sec!=null?b.tokens_per_sec+" tok/s":"",b.ttft_ms!=null?"TTFT "+b.ttft_ms+" ms":"",b.output_tokens!=null?b.output_tokens+" tok":"",b.duration_ms!=null?(b.duration_ms/1000).toFixed(1)+" s":""].filter(Boolean).join(" · ")
+     : b.state==="failed"?"Failed: "+(b.error||"unknown error"):b.state+"…";
+    resultsEl.append(text("div",ago(b.created_at)+" · "+line,"model-sub"));
+   });
+  }catch(_){}
+ };
+ loadHistory();
+ if(!readOnly){
+  const btn=text("button","⚡ Run benchmark","repo-action");btn.type="button";
+  btn.addEventListener("click",async()=>{
+   btn.disabled=true;status.textContent="Queuing benchmark on "+m.device+"…";
+   try{
+    let job=await apiRequest("/api/benchmarks","POST",{device:m.device,path:m.path});
+    while(job.state==="queued"||job.state==="running"){
+     if(!$("detail-dialog").open||!currentModel||currentModel.device!==m.device||currentModel.path!==m.path)return;
+     status.textContent=job.state==="queued"?"Waiting for the PC's agent…":"Running benchmark on "+job.runtime+"…";
+     await new Promise(r=>setTimeout(r,2000));
+     const list=await apiRequest("/api/benchmarks?"+new URLSearchParams({device:m.device,path:m.path}));
+     job=(list.benchmarks||[]).find(x=>x.id===job.id)||job;
+    }
+    status.textContent=job.state==="done"?"Benchmark complete!":"Benchmark failed: "+(job.error||"unknown error");
+    await loadHistory();
+   }catch(err){status.textContent=err.message;}
+   finally{btn.disabled=false;}
+  });
+  box.append(status,btn,resultsEl);
+ }else{
+  box.append(status,resultsEl);
  }
 }
 function details(m){
@@ -576,7 +647,7 @@ function details(m){
  document.querySelector("#detail-dialog .discovery").hidden=!!m.source&&m.source.verified!==false;
  $("provider-query").value = (prefill || m.name).slice(0, 120);
  $("provider-results").replaceChildren();$("repo-files").replaceChildren();$("repo-status").textContent="";$("repo-filter").value="";
- renderDownload(m);renderLinkTools(m);renderDelete(m);renderLmStudio(m);
+ renderDownload(m);renderLinkTools(m);renderDelete(m);renderLmStudio(m);renderBenchmarkBox(m);
  if(!$("detail-dialog").open)$("detail-dialog").showModal();
 }
 function options(id,values,label){const el=$(id),old=el.value;el.replaceChildren(new Option(label,""));values.forEach(v=>el.add(new Option(v,v)));el.value=values.includes(old)?old:"";}
@@ -854,7 +925,7 @@ function repoCard(repo){
   if(files.hidden||loaded)return;
   files.replaceChildren(text("p","Loading repository files…","muted"));
   try{
-   const listing=await apiRequest("/api/"+repo.provider+"/repository?"+new URLSearchParams({repo:repo.id,agent:browseAgent()||"",context:llmContext}));
+   const listing=await apiRequest("/api/"+repo.provider+"/repository?"+new URLSearchParams({repo:repo.id,agent:browseAgent()||"",context:llmContext,...customSpecParams()}));
    files.replaceChildren();
    loaded=true;
    if(!listing.files.length){files.append(text("p","No downloadable model files found.","muted"));return;}
@@ -928,6 +999,7 @@ function hfInspectCard(data){
  const card=text("div","","browse-card inspect-card");const info=text("div","","browse-info");
  const title=text("strong",data.repository);
  const badges=[];
+ if(data.pipeline_tag)badges.push("Pipeline: "+data.pipeline_tag);
  if(data.base_model)badges.push("Base: "+data.base_model);
  const isLlm=data.model_type==="LLM";
  if(data.model_type)badges.push("Type: "+(isLlm?"Language model (runs in llama.cpp, Ollama, Lemonade or LM Studio)":data.model_type));
@@ -944,7 +1016,7 @@ function hfInspectCard(data){
   warn.append(text("span","⚠️ Requires a "+data.base_model+" base model. You don't have one installed yet."));
   const findBtn=text("button","Search "+data.base_model+" checkpoints ↗");findBtn.type="button";
   findBtn.onclick=()=>{
-   $("browse-provider").value="civitai";$("browse-type").value="Checkpoint";$("browse-base").value="";$("browse-q").value=data.base_model;browseSearch(false);
+   $("browse-provider").value="civitai";syncBrowseFilters();$("browse-type").value="Checkpoint";$("browse-base").value="";$("browse-q").value=data.base_model;browseSearch(false);
   };
   warn.append(findBtn);info.append(warn);
  }
@@ -1055,7 +1127,7 @@ async function browseLlamaPicks(){
 }
 async function inspectLink(url){
  url=(url||"").trim();if(!url)return;
- const list=$("browse-list");list.replaceChildren(text("p","Inspecting model link…","muted"));
+ const list=$("browse-list");list.replaceChildren(text("div","","skeleton-card"));
  $("browse-results").textContent="Inspecting link…";$("browse-more").hidden=true;
  try{
   browseJobs=await apiRequest("/api/downloads").catch(()=>[]);
@@ -1067,7 +1139,7 @@ async function inspectLink(url){
    card.append(info,fileRow(data.name,()=>models.some(m=>m.device===browseAgent()+":ollama"&&m.name===data.name),"ollama:"+data.name,{provider:"ollama",ollama_model:data.name}));
    list.replaceChildren(card);$("browse-results").textContent="1 Ollama model";return;
   }
-  const data=await apiRequest("/api/huggingface/inspect?"+new URLSearchParams({url,agent:browseAgent()||"",context:llmContext}));
+  const data=await apiRequest("/api/huggingface/inspect?"+new URLSearchParams({url,agent:browseAgent()||"",context:llmContext,...customSpecParams()}));
   data.inspected_url=url;
   list.replaceChildren(hfInspectCard(data));
   $("browse-results").textContent="1 repository ("+(data.base_model?data.base_model+" ":"")+data.model_type+")";
@@ -1081,7 +1153,7 @@ async function browseSearch(more){
  if(!more&&provider!=="llamacpp"&&(q.startsWith("http://")||q.startsWith("https://")||q.includes("huggingface.co")||q.includes("hf.co")||(provider==="huggingface"&&/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(q)))){
   return inspectLink(q);
  }
- if(!more){list.replaceChildren(text("p","Searching…","muted"));browseCursor=null;}
+ if(!more){list.replaceChildren(text("div","","skeleton-card"),text("div","","skeleton-card"),text("div","","skeleton-card"));browseCursor=null;}
  $("browse-go").disabled=$("browse-more").disabled=true;
  try{
   browseJobs=await apiRequest("/api/downloads").catch(()=>[]);
@@ -1101,7 +1173,7 @@ async function browseSearch(more){
    $("browse-results").textContent=list.querySelectorAll(".browse-card").length+" repositories";
   }else{
    const host=provider==="civitai-red"?"civitai.red":"civitai.com";
-   const params=new URLSearchParams({q,type:$("browse-type").value,base:$("browse-base").value,sort:$("browse-sort").value,agent:browseAgent()||"",host});
+   const params=new URLSearchParams({q,type:$("browse-type").value,base:$("browse-base").value,sort:$("browse-sort").value,agent:browseAgent()||"",host,...customSpecParams()});
    if(more&&browseCursor)params.set("cursor",browseCursor);
    const data=await apiRequest("/api/browse/civitai?"+params);
    if(!more)list.replaceChildren();
@@ -1119,7 +1191,51 @@ $("browse-link").addEventListener("keydown",e=>{if(e.key==="Enter")inspectLink($
 $("browse-go").addEventListener("click",()=>browseSearch(false));
 $("browse-more").addEventListener("click",()=>browseSearch(true));
 $("browse-q").addEventListener("keydown",e=>{if(e.key==="Enter")browseSearch(false);});
-$("browse-provider").addEventListener("change",()=>{const site=$("browse-provider").value,isCivitai=site==="civitai"||site==="civitai-red";["browse-type","browse-base","browse-sort"].forEach(id=>$(id).hidden=!isCivitai);["browse-hf-type","browse-hf-base","browse-hf-sort"].forEach(id=>$(id).hidden=site!=="huggingface");["browse-ms-type","browse-ms-sort"].forEach(id=>$(id).hidden=site!=="modelscope");$("browse-llm-kind").hidden=site!=="llamacpp";$("browse-q").hidden=site==="llamacpp";if(site==="llamacpp")browseSearch(false);});
+function customSpecParams(){
+ if(!$("specs-use-browse")||!$("specs-use-browse").checked)return {};
+ return {vram_gb:$("specs-vram").value||"0",ram_gb:$("specs-ram").value||"16",vendor:$("specs-vendor").value||"nvidia"};
+}
+function saveSpecs(){try{localStorage.setItem("modelharbor_specs",JSON.stringify({preset:$("specs-preset").value,vendor:$("specs-vendor").value,vram:$("specs-vram").value,ram:$("specs-ram").value,use:$("specs-use-browse").checked}));}catch(_){}}
+try{
+ const saved=JSON.parse(localStorage.getItem("modelharbor_specs")||"null");
+ if(saved){if(saved.preset!=null)$("specs-preset").value=saved.preset;if(saved.vendor)$("specs-vendor").value=saved.vendor;if(saved.vram!=null)$("specs-vram").value=saved.vram;if(saved.ram!=null)$("specs-ram").value=saved.ram;$("specs-use-browse").checked=!!saved.use;}
+}catch(_){}
+$("specs-preset").addEventListener("change",()=>{
+ const v=$("specs-preset").value;if(!v)return;
+ const [vendor,vram,ram]=v.split(":");
+ $("specs-vendor").value=vendor;$("specs-vram").value=vram;$("specs-ram").value=ram;
+ saveSpecs();checkPcSpecs();
+});
+["specs-vendor","specs-vram","specs-ram","specs-use-browse"].forEach(id=>$(id).addEventListener("change",saveSpecs));
+async function checkPcSpecs(){
+ const box=$("specs-results");box.replaceChildren(text("p","Checking compatibility…","muted"));
+ saveSpecs();
+ try{
+  const preset=$("specs-preset").value,gpu=preset?preset.split(":").slice(3).join(":"):"";
+  const data=await apiRequest("/api/hardware/guide?"+new URLSearchParams({vram_gb:$("specs-vram").value||"0",ram_gb:$("specs-ram").value||"16",vendor:$("specs-vendor").value||"nvidia",gpu}));
+  box.replaceChildren();
+  const s=data.summary;
+  box.append(text("p","Estimated LLM budget (Q4_K_M @ 8K context): up to ~"+s.max_llm_q4_vram_b+"B parameters in VRAM"+(s.max_llm_q4_offload_b>s.max_llm_q4_vram_b?" (up to ~"+s.max_llm_q4_offload_b+"B with RAM offload)":""),"model-sub"));
+  const grid=text("div","","specs-grid");
+  const addCol=(heading,items)=>{
+   const col=text("div","","specs-col");col.append(text("strong",heading));
+   items.forEach(item=>{
+    const row=text("div","","specs-tier "+item.level);
+    const mark=item.level==="good"?"✓ ":item.level==="ok"?"△ ":"✕ ";
+    row.append(text("strong",mark+item.tier+" (~"+item.need_gb+" GB)"),text("div",item.note+" · "+item.examples,"model-sub"));
+    col.append(row);
+   });
+   grid.append(col);
+  };
+  addCol("LLMs (Text-to-Text & Vision)",data.llm);
+  addCol("ComfyUI (Image & Video)",data.comfyui);
+  box.append(grid);
+  data.notes.forEach(n=>box.append(text("p",n,"muted")));
+ }catch(err){box.replaceChildren(text("p",err.message,"muted"));}
+}
+$("specs-check").addEventListener("click",checkPcSpecs);
+function syncBrowseFilters(){const site=$("browse-provider").value,isCivitai=site==="civitai"||site==="civitai-red";["browse-type","browse-base","browse-sort"].forEach(id=>$(id).hidden=!isCivitai);["browse-hf-type","browse-hf-base","browse-hf-sort"].forEach(id=>$(id).hidden=site!=="huggingface");["browse-ms-type","browse-ms-sort"].forEach(id=>$(id).hidden=site!=="modelscope");$("browse-llm-kind").hidden=site!=="llamacpp";$("browse-q").hidden=site==="llamacpp";}
+$("browse-provider").addEventListener("change",()=>{syncBrowseFilters();if($("browse-provider").value==="llamacpp")browseSearch(false);});
 try{$("browse-mature").checked=localStorage.getItem("modelharbor_mature")==="1";}catch(_){}
 $("browse-mature").addEventListener("change",()=>{try{localStorage.setItem("modelharbor_mature",$("browse-mature").checked?"1":"0");}catch(_){}});
 try{$("browse-compatible").checked=localStorage.getItem("modelharbor_browse_compatible")==="1";}catch(_){}
@@ -1143,7 +1259,24 @@ function render(){
  renderAgents();fillBrowseAgents();
  devices.forEach(device=>{const matching=models.filter(m=>m.device===device);const b=text("button","","model");b.append(text("span","▣","glyph"));const info=text("span","","model-text");info.append(text("div",device,"model-name"),text("div",matching.length+" models · "+fmt(matching.reduce((n,m)=>n+(m.hard_link?0:m.size_bytes),0)),"model-sub"));b.append(info,text("span","›","chevron"));b.onclick=()=>{switchView("library");$("device").value=device;filter();};deviceList.append(b);});
  if(!devices.length)deviceList.append(text("p","No inventory sources registered.","muted"));
+ renderBenchmarksOverview();
  filter();
+}
+async function renderBenchmarksOverview(){
+ const box=$("benchmarks-overview");if(!box)return;
+ try{
+  const data=await apiRequest("/api/benchmarks");
+  const done=(data.benchmarks||[]).filter(b=>b.state==="done").slice(0,5);
+  box.replaceChildren();
+  if(!done.length){box.append(text("p","Run a benchmark from any LLM's details to see tok/s here.","muted"));return;}
+  done.forEach(b=>{
+   const row=text("div","","bench-row");
+   const left=text("div","","model-text");
+   left.append(text("div",b.model_name,"model-name"),text("div",providerName(b.runtime)+(b.ttft_ms!=null?" · TTFT "+b.ttft_ms+" ms":"")+" · "+ago(b.created_at),"model-sub"));
+   row.append(left,text("span",b.tokens_per_sec!=null?b.tokens_per_sec+" tok/s":"Done","bench-tps"));
+   box.append(row);
+  });
+ }catch(_){}
 }
 function filter(){
  const q=$("search").value.trim().toLowerCase(),kind=$("kind").value,device=$("device").value;
@@ -1171,10 +1304,16 @@ $("cancel-auth").onclick=()=>$("auth-dialog").close();
 $("close-detail").onclick=$("detail-done").onclick=()=>$("detail-dialog").close();
 $("close-automatch").onclick=$("automatch-done").onclick=()=>{ $("automatch-dialog").close(); refresh(); };
 $("auto-match-btn").addEventListener("click",openAutoMatchWizard);
+document.addEventListener("keydown",e=>{
+ if(e.key==="/"&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!/INPUT|TEXTAREA|SELECT/.test((document.activeElement||{}).tagName||"")){
+  const target=view==="browse"?$("browse-q"):view==="library"?$("search"):null;
+  if(target&&!target.hidden){e.preventDefault();target.focus();}
+ }
+});
 async function openAutoMatchWizard(){
  const unmatchedModels=models.filter(isUnmatched);
- if(!unmatchedModels.length){showNotice("All models are already matched or marked local only!");return;}
- $("automatch-dialog").showModal();
+ if(!unmatchedModels.length){if($("automatch-dialog").open)$("automatch-dialog").close();showNotice("All models are already matched or marked local only!");return;}
+ if(!$("automatch-dialog").open)$("automatch-dialog").showModal();
  const status=$("automatch-status"),content=$("automatch-content");
  content.replaceChildren();
  status.textContent="Scanning "+unmatchedModels.length+" unmatched model"+(unmatchedModels.length===1?"":"s")+" against Civitai & Hugging Face…";

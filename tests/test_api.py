@@ -249,3 +249,77 @@ def test_database_uses_write_ahead_logging(tmp_path, monkeypatch):
     main.connect().close()
     with sqlite3.connect(tmp_path / "rollback.sqlite3") as db:
         assert db.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+
+
+def test_lmstudio_action_claimed_by_physical_agent(tmp_path, monkeypatch):
+    from backend.app import main
+    monkeypatch.setattr(main, "DB", tmp_path / "lmstudio.sqlite3")
+    client, auth = TestClient(app), {"X-ModelHarbor-Token": "test-token"}
+    r = client.post("/api/inventory", headers=auth, json={
+        "device": "pc:lmstudio",
+        "models": [{"device": "pc:lmstudio", "path": "lmstudio://org/m", "name": "m", "kind": "lmstudio/llm",
+                    "size_bytes": 100, "modified_ns": 1,
+                    "runtime_meta": {"model_key": "org/m", "max_context_length": 8192}}],
+    })
+    assert r.status_code == 200
+    assert client.post("/api/agents/heartbeat", headers=auth, json={
+        "device": "pc", "comfyui_count": 0, "lmstudio_count": 1, "lmstudio": {"status": "connected"},
+    }).status_code == 200
+    res = client.post("/api/lmstudio/actions", headers=auth, json={
+        "device": "pc:lmstudio", "path": "lmstudio://org/m", "action": "load", "context_length": 4096,
+    })
+    assert res.status_code == 202
+    claimed = client.get("/api/downloads/next", params={"agent": "pc"}, headers=auth).json()
+    assert claimed["job"] is not None and claimed["job"]["id"] == res.json()["id"]
+
+
+def test_match_ignore_works_for_llm_servers_without_sha(tmp_path, monkeypatch):
+    from backend.app import main
+    monkeypatch.setattr(main, "DB", tmp_path / "ignore.sqlite3")
+    client, auth = TestClient(app), {"X-ModelHarbor-Token": "test-token"}
+    for suffix in (":lmstudio", ":unsloth", ":llamaserver"):
+        dev = "pc" + suffix
+        assert client.post("/api/inventory", headers=auth, json={
+            "device": dev,
+            "models": [{"device": dev, "path": "llm://m", "name": "m", "kind": suffix[1:] + "/llm",
+                        "size_bytes": 100, "modified_ns": 1}],
+        }).status_code == 200
+        res = client.post("/api/match-ignore", headers=auth, json={
+            "device": dev, "path": "llm://m", "ignored": True,
+        })
+        assert res.status_code == 200 and res.json() == {"ignored": True}
+
+
+def test_hf_by_sha_update_create_does_not_500(tmp_path, monkeypatch):
+    from backend.app import main
+    monkeypatch.setattr(main, "DB", tmp_path / "hfsha.sqlite3")
+    client, auth = TestClient(app), {"X-ModelHarbor-Token": "test-token"}
+    sha = "a" * 64
+    assert client.post("/api/inventory", headers=auth, json={
+        "device": "pc:comfyui",
+        "models": [
+            {"device": "pc:comfyui", "path": "C:/m/loras/one.safetensors", "name": "one.safetensors", "kind": "lora",
+             "size_bytes": 10, "modified_ns": 1, "sha256": sha},
+            {"device": "pc:comfyui", "path": "C:/m/loras/two.safetensors", "name": "two.safetensors", "kind": "lora",
+             "size_bytes": 10, "modified_ns": 2, "sha256": sha},
+        ],
+    }).status_code == 200
+    with main.connect() as db:
+        db.execute("""INSERT INTO selected_matches (device,path,repository,remote_path,sha256,latest_sha,local_size,local_modified_ns,selected_at)
+                      VALUES ('pc:comfyui','C:/m/loras/one.safetensors','o/r','f.safetensors',?,?,10,1,1)""",
+                   (sha, "b" * 64))
+    res = client.post("/api/downloads", headers=auth, json={"device": "pc:comfyui", "path": "C:/m/loras/two.safetensors"})
+    assert res.status_code == 202
+    assert res.json()["provider"] == "huggingface"
+
+
+def test_hardware_guide_endpoint_and_custom_spec_rating(tmp_path, monkeypatch):
+    from backend.app import main
+    monkeypatch.setattr(main, "DB", tmp_path / "hw.sqlite3")
+    client, auth = TestClient(app), {"X-ModelHarbor-Token": "test-token"}
+    r = client.get("/api/hardware/guide", params={"vram_gb": 24, "ram_gb": 64, "vendor": "nvidia", "gpu": "RTX 4090"}, headers=auth)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["summary"]["max_llm_q4_vram_b"] >= 30
+    assert any(t["level"] == "good" and "FLUX" in t["tier"] for t in body["comfyui"])
+    assert any(t["level"] == "good" and "24B–32B" in t["tier"] for t in body["llm"])

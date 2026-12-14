@@ -201,9 +201,10 @@ def newer_version(local_name, base, versions, file_type=None):
     # Numbering is inconsistent (V0.25 vs V0.4), so the latest upload wins among real successors.
     return max(candidates, key=lambda v: (v.get("publishedAt") or "", version_key(v["name"])[1]), default=None)
 
-def _civitai_model(model_id, get):
-    for host in CIVITAI_HOSTS:
-        body = get(f"https://{host}/api/v1/models/{int(model_id)}")
+def _civitai_model(model_id, get, host=None):
+    hosts = (host,) if host in CIVITAI_HOSTS else CIVITAI_HOSTS
+    for h in hosts:
+        body = get(f"https://{h}/api/v1/models/{int(model_id)}")
         if body:
             return json.loads(body) or {}
     return {}
@@ -252,12 +253,12 @@ def civitai_check(query, sha, weights, size, get=fetch, name=None, host=None):
     models.sort(key=lambda m: VERDICT_RANK.get(m["best"], 9))
     return {"checked_files": checked, "models": models}
 
-def civitai_versions(model_id, sha, get=fetch, weights=None):
+def civitai_versions(model_id, sha, get=fetch, weights=None, host=None):
     """A model's versions and files for the link picker, marking files whose hash equals ours."""
-    data = _civitai_model(model_id, get)
+    data = _civitai_model(model_id, get, host=host)
     if not data.get("modelVersions"):
         return None
-    nsfw = bool(data.get("nsfw"))
+    nsfw = True if host == CIVITAI_HOSTS[1] else bool(data.get("nsfw"))
     return {"id": int(model_id), "name": str(data.get("name") or "")[:250], "url": civitai_url(model_id, None, nsfw),
             "versions": [{"id": v.get("id"), "name": str(v.get("name") or "")[:250], "base_model": v.get("baseModel"),
                           "published_at": v.get("publishedAt"),
@@ -383,7 +384,10 @@ def run_pass(db, get=fetch, list_files=None, now=None, pause=0.5, limit=300):
         LEFT JOIN ollama_remote o ON o.name=m.name WHERE m.kind LIKE 'ollama/%'
         AND (o.name IS NULL OR o.checked_at<?) LIMIT ?""", (now - DAY, limit))]
     for name in names:
-        ollama_check(db, name, get, now)
+        try:
+            ollama_check(db, name, get, now)
+        except DATA_ERRORS as exc:
+            LOG.warning("Ollama update check failed for %s: %s", name, exc)
         db.commit()
         time.sleep(pause)
     if list_files:

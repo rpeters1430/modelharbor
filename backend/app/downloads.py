@@ -48,8 +48,14 @@ def _plan(db, record):
         url = f"https://civitai.com/api/download/models/{int(update['version_id'])}?fileId={int(file['id'])}"
         return url, file["name"], file["sha256"], file["size_bytes"]
     if update["provider"] == "huggingface":
-        repo, remote_path, latest = db.execute("""SELECT repository,remote_path,latest_sha FROM selected_matches
+        row = db.execute("""SELECT repository,remote_path,latest_sha FROM selected_matches
             WHERE device=? AND path=?""", (record["device"], record["path"])).fetchone()
+        if not row and record.get("sha256"):
+            row = db.execute("""SELECT repository,remote_path,latest_sha FROM selected_matches
+                WHERE sha256=?""", (record["sha256"],)).fetchone()
+        if not row:
+            raise HTTPException(409, "No Hugging Face match recorded for this file")
+        repo, remote_path, latest = row
         name = PurePosixPath(remote_path)
         # Same filename upstream, so tag the new copy with its hash instead of colliding with the old file.
         file_name = f"{name.stem}.{latest[:8]}{name.suffix}"
@@ -102,7 +108,7 @@ def finish(db, job_id, agent, sha256, error, result_path):
                      (job_id, agent)).fetchone()
     if not row:
         raise HTTPException(409, "Download is no longer running for this agent")
-    if not error and row[0] and (sha256 or "").lower() != row[0]:
+    if not error and row[0] and (sha256 or "").lower() != row[0].lower():
         error = "Downloaded file hash did not match the provider"
     state = "failed" if error else "done"
     db.execute("UPDATE download_jobs SET state=?,error=?,result_path=?,updated_at=? WHERE id=?",

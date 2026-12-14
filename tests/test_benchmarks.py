@@ -1,0 +1,101 @@
+"""Tests for the model benchmark job lifecycle and agent benchmark worker."""
+import os
+import sys
+from pathlib import Path
+os.environ["MODELHARBOR_AGENT_TOKEN"] = "test-token"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
+
+from fastapi.testclient import TestClient
+from backend.app.main import app
+import benchmark_worker
+
+
+class FakeResponse:
+    def __init__(self, status=200, body=None, lines=()):
+        self.status_code, self._body, self._lines = status, body, list(lines)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise ValueError(f"HTTP {self.status_code}")
+
+    def json(self):
+        return self._body
+
+    def iter_lines(self, decode_unicode=True):
+        return iter(self._lines)
+
+
+def test_benchmark_api_lifecycle_and_dedup(tmp_path, monkeypatch):
+    from backend.app import main
+    monkeypatch.setattr(main, "DB", tmp_path / "bench.sqlite3")
+    client, auth = TestClient(app), {"X-ModelHarbor-Token": "test-token"}
+
+    client.post("/api/inventory", headers=auth, json={
+        "device": "pc:ollama",
+        "models": [{"device": "pc:ollama", "path": "ollama://qwen3:8b", "name": "qwen3:8b",
+                    "kind": "ollama/qwen3", "size_bytes": 5_000_000_000, "modified_ns": 1}],
+    })
+    client.post("/api/inventory", headers=auth, json={
+        "device": "pc:comfyui",
+        "models": [{"device": "pc:comfyui", "path": "C:/m/loras/a.safetensors", "name": "a.safetensors",
+                    "kind": "lora", "size_bytes": 100, "modified_ns": 1}],
+    })
+
+    # ComfyUI models are rejected cleanly
+    bad = client.post("/api/benchmarks", headers=auth, json={"device": "pc:comfyui", "path": "C:/m/loras/a.safetensors"})
+    assert bad.status_code == 409
+
+    # Queuing an Ollama benchmark returns 202 and deduplicates while active
+    r1 = client.post("/api/benchmarks", headers=auth, json={"device": "pc:ollama", "path": "ollama://qwen3:8b"})
+    r2 = client.post("/api/benchmarks", headers=auth, json={"device": "pc:ollama", "path": "ollama://qwen3:8b"})
+    assert r1.status_code == 202 and r1.json()["id"] == r2.json()["id"]
+    job_id = r1.json()["id"]
+
+    claimed = client.get("/api/benchmarks/next", params={"agent": "pc"}, headers=auth).json()["job"]
+    assert claimed["id"] == job_id and claimed["runtime"] == "ollama"
+
+    done = client.post(f"/api/benchmarks/{job_id}/result", headers=auth, json={
+        "agent": "pc", "tokens_per_sec": 48.5, "ttft_ms": 140.0,
+        "prompt_tokens_per_sec": 310.0, "output_tokens": 96, "duration_ms": 2100,
+    })
+    assert done.status_code == 200 and done.json()["state"] == "done"
+
+    history = client.get("/api/benchmarks", params={"device": "pc:ollama", "path": "ollama://qwen3:8b"}, headers=auth).json()["benchmarks"]
+    assert len(history) == 1 and history[0]["tokens_per_sec"] == 48.5 and history[0]["ttft_ms"] == 140.0
+
+
+def test_benchmark_worker_ollama_and_openai():
+    posted = []
+
+    class OllamaSession:
+        def get(self, *a, **kw):
+            return FakeResponse(body={"job": {"id": "b1", "runtime": "ollama", "model_name": "qwen3:8b", "prompt": "hi"}})
+
+        def post(self, url, json=None, **kw):
+            if url.endswith("/result"):
+                posted.append(json)
+                return FakeResponse(body={"ok": True})
+            return FakeResponse(body={
+                "eval_count": 100, "eval_duration": 2_000_000_000,
+                "prompt_eval_count": 20, "prompt_eval_duration": 100_000_000, "load_duration": 50_000_000,
+            })
+
+    assert benchmark_worker.process_one(OllamaSession(), "http://s", "tok", "pc", {"ollama": "http://127.0.0.1:11434"}) is True
+    assert posted[0]["tokens_per_sec"] == 50.0 and posted[0]["ttft_ms"] == 150.0 and posted[0]["prompt_tokens_per_sec"] == 200.0
+
+    class OpenAISession:
+        def post(self, url, **kw):
+            return FakeResponse(lines=[
+                'data: {"choices":[{"delta":{"content":"Hello"}}]}',
+                'data: {"choices":[{"delta":{"content":" world"}}],"usage":{"completion_tokens":42}}',
+                'data: [DONE]',
+            ])
+
+    res = benchmark_worker.benchmark_openai(OpenAISession(), "http://127.0.0.1:8080", "m", "hi")
+    assert res["output_tokens"] == 42 and res["tokens_per_sec"] > 0 and res["ttft_ms"] >= 0

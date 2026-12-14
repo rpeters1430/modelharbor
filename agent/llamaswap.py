@@ -101,7 +101,7 @@ def _write_new(target, text):
     """Create target atomically; never replace an existing file (os.link fails if it exists)."""
     fd, tmp = tempfile.mkstemp(prefix=".tmp-", suffix=".part", dir=target.parent)
     try:
-        with os.fdopen(fd, "w") as out:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
             out.write(text)
         os.link(tmp, target)
     finally:
@@ -112,7 +112,7 @@ def _replace(target, text):
     """Swap in new contents atomically, so llama-swap never reads half a file."""
     fd, tmp = tempfile.mkstemp(prefix=".tmp-", suffix=".part", dir=target.parent)
     try:
-        with os.fdopen(fd, "w") as out:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
             out.write(text)
         os.replace(tmp, target)
     except BaseException:
@@ -137,8 +137,8 @@ def sync(models_dir, config_dir, args=None, ttl=DEFAULT_TTL, server="llama-serve
         if target.exists() or target.is_symlink():
             # Still exactly as written, but out of date (its projector arrived, or the default flags changed).
             try:
-                current = target.read_text()
-            except OSError:
+                current = target.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
                 continue
             if not target.is_symlink() and _untouched(current) and current != text:
                 _replace(target, text)
@@ -153,13 +153,13 @@ def sync(models_dir, config_dir, args=None, ttl=DEFAULT_TTL, server="llama-serve
         if existing.stem in found or existing.is_symlink():
             continue
         try:
-            text = existing.read_text()
-        except OSError:
+            text = existing.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
             continue
         if not _untouched(text):
             continue  # yours, or edited: not ours to delete
         # Only remove a file that points into this models folder at a GGUF that is gone.
-        if str(models_dir) in text:
+        if str(models_dir) in text or json.dumps(str(models_dir))[1:-1] in text:
             existing.unlink()
             removed.append(existing.stem)
     if added or removed or updated:
@@ -182,7 +182,7 @@ def main():
     parser = argparse.ArgumentParser(description="Write llama-swap model files for the llama.cpp models folder")
     parser.add_argument("--config", type=Path, default=default_config_path())
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    cfg = json.loads(parser.parse_args().config.read_text())
+    cfg = json.loads(parser.parse_args().config.read_text(encoding="utf-8"))
     if not cfg.get("llamaswap_config_dir"):
         parser.error("set llamaswap_config_dir in the agent's config")
     added, removed = sync_config(cfg)
