@@ -99,3 +99,19 @@ def test_benchmark_worker_ollama_and_openai():
 
     res = benchmark_worker.benchmark_openai(OpenAISession(), "http://127.0.0.1:8080", "m", "hi")
     assert res["output_tokens"] == 42 and res["tokens_per_sec"] > 0 and res["ttft_ms"] >= 0
+
+
+def test_agent_token_can_run_benchmarks_with_a_separate_dashboard_token(tmp_path, monkeypatch):
+    from backend.app import main
+    monkeypatch.setattr(main, "DB", tmp_path / "roles.sqlite3")
+    monkeypatch.setattr(main, "DASHBOARD_TOKEN", "dash")
+    client, agent, dash = TestClient(app), {"X-ModelHarbor-Token": "test-token"}, {"X-ModelHarbor-Token": "dash"}
+    assert client.post("/api/inventory", headers=agent, json={"device": "pc:ollama", "models": [
+        {"device": "pc:ollama", "path": "ollama://m", "name": "m", "kind": "ollama/llm", "size_bytes": 1, "modified_ns": 1}]}).status_code == 200
+    made = client.post("/api/benchmarks", headers=dash, json={"device": "pc:ollama", "path": "ollama://m"})
+    assert made.status_code == 202
+    claimed = client.get("/api/benchmarks/next", params={"agent": "pc"}, headers=agent)
+    assert claimed.status_code == 200 and claimed.json()["job"]["id"] == made.json()["id"]
+    done = client.post(f"/api/benchmarks/{made.json()['id']}/result", headers=agent, json={"agent": "pc", "tokens_per_sec": 10.0})
+    assert done.status_code == 200
+    assert client.get("/api/benchmarks/next", params={"agent": "pc"}, headers=dash).status_code == 403

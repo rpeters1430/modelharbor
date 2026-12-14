@@ -250,6 +250,17 @@ def test_database_uses_write_ahead_logging(tmp_path, monkeypatch):
     with sqlite3.connect(tmp_path / "rollback.sqlite3") as db:
         assert db.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
 
+def test_gated_huggingface_file_explains_the_missing_hash(tmp_path, monkeypatch):
+    from backend.app import main
+    monkeypatch.setattr(main, "DB", tmp_path / "gated.sqlite3")
+    monkeypatch.setattr(main, "list_model_files", lambda repo: {"files": [
+        {"path": "vae/flux2-vae.safetensors", "name": "flux2-vae.safetensors", "size_bytes": 1, "sha256": None, "sha256_hidden": True}]})
+    client, headers = TestClient(app), {"X-ModelHarbor-Token": "test-token"}
+    r = client.post("/api/downloads/new", headers=headers, json={"agent": "pc", "provider": "huggingface",
+        "repository": "ideogram-ai/Gated-Comfy", "remote_path": "vae/flux2-vae.safetensors", "folder": "vae"})
+    assert r.status_code == 422 and "MODELHARBOR_HF_TOKEN" in r.json()["detail"]
+
+
 
 def test_lmstudio_action_claimed_by_physical_agent(tmp_path, monkeypatch):
     from backend.app import main

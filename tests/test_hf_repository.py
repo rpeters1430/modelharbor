@@ -57,3 +57,19 @@ def test_partial_listing_is_explicit():
             result=list_model_files("owner/huge")
     assert result["complete"] is False
     assert result["note"]
+
+def test_gated_repository_hidden_hash_is_flagged():
+    # Hugging Face masks a gated repository's LFS hashes for requests without an accepted-licence token.
+    _cache.clear()
+    page = [{"type": "file", "path": "vae/flux2-vae.safetensors", "size": 336211292,
+             "lfs": {"oid": "*" * 64, "size": 336211292, "pointerSize": 134}}]
+    with patch("backend.app.hf_repository._json_page", return_value=(page, None)):
+        item = list_model_files("ideogram-ai/Gated-Comfy")["files"][0]
+    assert item["sha256"] is None and item["sha256_hidden"] is True
+
+def test_hf_token_is_sent_only_when_configured(monkeypatch):
+    from backend.app.hf_repository import _headers
+    monkeypatch.delenv("MODELHARBOR_HF_TOKEN", raising=False)
+    assert "Authorization" not in _headers()
+    monkeypatch.setenv("MODELHARBOR_HF_TOKEN", " hf_abc ")
+    assert _headers()["Authorization"] == "Bearer hf_abc"

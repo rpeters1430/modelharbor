@@ -780,7 +780,8 @@ function contextRow(shape,onChange){
  if(shape){
   if(shape.architecture)facts.push(shape.architecture+(shape.experts?" (mixture of experts)":""));
   if(shape.context_length)facts.push("trained for up to "+ctxLabel(shape.context_length));
-  if(shape.kv_bytes_per_token)facts.push("context memory "+fmt(shape.kv_bytes_per_token*llmContext)+" at "+ctxLabel(llmContext));
+  // kv_fixed_bytes: sliding-window and recurrent layers, the same whatever the context.
+  if(shape.kv_bytes_per_token!=null)facts.push("context memory "+fmt(shape.kv_bytes_per_token*llmContext+(shape.kv_fixed_bytes||0))+" at "+ctxLabel(llmContext));
  }else facts.push("model shape unknown: using a rule of thumb for the context's memory");
  row.append(text("span",facts.join(" · "),"model-sub"));
  return row;

@@ -53,9 +53,9 @@ async def revalidate_dashboard(request, call_next):
 # Routes the PC's agents call: report inventory and status, claim jobs, and report their progress and results.
 AGENT_ROUTES = re.compile(r"^(?:POST /api/(?:inventory|agents/heartbeat|agents/status)"
                           r"|GET /api/agents/[^/]+/scan-request"
-                          r"|GET /api/(?:hash-jobs|downloads|converts|deletes)/next"
+                          r"|GET /api/(?:hash-jobs|downloads|converts|deletes|benchmarks)/next"
                           r"|GET /api/downloads/cleanup-next"
-                          r"|POST /api/(?:hash-jobs|downloads|converts|deletes)/[^/]+/result"
+                          r"|POST /api/(?:hash-jobs|downloads|converts|deletes|benchmarks)/[^/]+/result"
                           r"|POST /api/downloads/[^/]+/(?:progress|cleanup-result))$")
 # Read-only requests a viewer token may make besides GETs: analysing a workflow stores nothing.
 VIEWER_POSTS = {"/api/workflows/audit"}
@@ -555,7 +555,8 @@ def huggingface_repository(repo: str, q: str = "", agent: str = "",
     listing = browse.mark_huggingface(list_model_files(repo, q), shas)
     shape = _gguf_shape(repo, listing["files"])
     listing = fit.annotate_listing(listing, hw, llm_hw, lmstudio_hw, runtime_hw, context, shape and shape["kv_bytes_per_token"],
-                                     bool(shape.get("experts")) if shape else None)
+                                     bool(shape.get("experts")) if shape else None,
+                                     kv_fixed=shape and shape.get("kv_fixed_bytes"))
     listing["gguf"], listing["context"] = shape, context
     return listing
 
@@ -582,7 +583,8 @@ def huggingface_inspect(url: str, agent: str = "",
     data["gguf"], data["context"] = shape, context
     annotated = fit.annotate_listing(browse.mark_huggingface({"files": data["files"]}, shas), hw, llm_hw, lmstudio_hw,
                                      runtime_hw, context, shape and shape["kv_bytes_per_token"],
-                                     bool(shape.get("experts")) if shape else None)
+                                     bool(shape.get("experts")) if shape else None,
+                                     kv_fixed=shape and shape.get("kv_fixed_bytes"))
     data["files"] = annotated["files"]
     if data.get("primary_file"):
         match = next((f for f in data["files"] if f["path"] == data["primary_file"]["path"]), None)
@@ -1024,6 +1026,9 @@ def new_download(payload: NewDownload, x_modelharbor_token: str | None = Header(
         item = next((f for f in list_model_files(repo)["files"] if f["path"] == payload.remote_path), None)
         if not item:
             raise HTTPException(404, "File not found in that repository")
+        if not item.get("sha256") and item.get("sha256_hidden"):
+            raise HTTPException(422, "This is a gated repository: Hugging Face hides its files' SHA-256 unless asked with "
+                                     "a token whose account accepted the licence. Set MODELHARBOR_HF_TOKEN on the NAS.")
         args = ("https://huggingface.co/" + quote(repo, safe="/") + "/resolve/main/" + quote(item["path"], safe="/"),
                 item["name"], item["sha256"], item["size_bytes"], payload.folder or "loras", f"huggingface:{repo}/{item['path']}")
         bm = payload.base_model or (payload.folder.partition("/")[2] if payload.folder and "/" in payload.folder else None)

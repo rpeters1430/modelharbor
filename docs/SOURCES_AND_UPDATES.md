@@ -40,6 +40,8 @@ Some downloads require an account. Keys stay on the PC and are never sent to the
 
 Then restart the worker so it picks them up: `Stop-ScheduledTask "ModelHarbor Hash Worker"; Start-ScheduledTask "ModelHarbor Hash Worker"`. Hugging Face uses tokens, not browser cookies.
 
+**Gated Hugging Face repositories also need a token on the NAS.** Hugging Face lists a gated repository's files to anyone, but hides each file's SHA-256 (`****`) unless the request comes from an account that accepted the licence. Without that hash the NAS refuses to queue the download ("This is a gated repository…"). Set `MODELHARBOR_HF_TOKEN` on the ModelHarbor container to a read-only token from that account; the NAS uses it only for the read-only file listing, never to download. This is the one exception to keys staying on the PC, so leave it unset if you don't use gated repositories.
+
 Set `"downloads_enabled": false` in `agent.json` to turn downloads off on that PC.
 
 ## Linking a model by hand

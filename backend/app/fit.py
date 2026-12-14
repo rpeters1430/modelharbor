@@ -89,14 +89,16 @@ def _a(word):
     return ("an " if word.startswith("8") or word.startswith(("11", "18")) and not word.startswith(("110", "180")) else "a ") + word
 
 
-def llm_memory(size, context=DEFAULT_CONTEXT, kv_per_token=None):
-    """Bytes of GPU (or GPU + RAM) memory a GGUF needs for its weights plus a context of that many tokens."""
-    if kv_per_token:
-        return size + kv_per_token * context + COMPUTE_OVERHEAD + size * 0.02
+def llm_memory(size, context=DEFAULT_CONTEXT, kv_per_token=None, kv_fixed=None):
+    """Bytes of GPU (or GPU + RAM) memory a GGUF needs for its weights plus a context of that many tokens.
+    kv_per_token is what each token costs in the layers that keep the whole context; kv_fixed what the
+    sliding-window and recurrent layers take whatever the context (both from gguf_meta)."""
+    if kv_per_token is not None:
+        return size + kv_per_token * context + (kv_fixed or 0) + COMPUTE_OVERHEAD + size * 0.02
     return size * LLM_OVERHEAD_RATIO + LLM_OVERHEAD * max(1.0, context / DEFAULT_CONTEXT)
 
 
-def rate_llm(name, size, hw, runtime="Lemonade", context=None, kv_per_token=None):
+def rate_llm(name, size, hw, runtime="Lemonade", context=None, kv_per_token=None, kv_fixed=None):
     """Rate a GGUF for an LLM runtime PC using its GPU, RAM, and optional free disk with context headroom.
     kv_per_token (from the GGUF's header) makes the context's share exact instead of a rule of thumb."""
     if not hw or not size or not name.lower().endswith(".gguf"):
@@ -105,11 +107,12 @@ def rate_llm(name, size, hw, runtime="Lemonade", context=None, kv_per_token=None
     gpu, vram, ram, free = hw.get("gpu") or "GPU", hw.get("vram_bytes") or 0, hw.get("ram_bytes") or 0, hw.get("free_bytes")
     if free is not None and size + HEADROOM > free:
         return {"level": "bad", "note": f"Not enough free disk on the {runtime} PC ({_gb(free)} free)"}
-    needed = llm_memory(size, context, kv_per_token)
-    detail = f"; needs about {needed / GB:.1f} GB with a {_ctx(context)} context" if kv_per_token else ""
+    needed = llm_memory(size, context, kv_per_token, kv_fixed)
+    known = kv_per_token is not None
+    detail = f"; needs about {needed / GB:.1f} GB with a {_ctx(context)} context" if known else ""
     if vram and needed <= vram:
         return {"level": "good", "note": f"Fits in the {gpu}'s {_gb(vram)} of VRAM with room for {_a(_ctx(context))} context"
-                + (f" (about {needed / GB:.1f} GB)" if kv_per_token else ""), "needed_bytes": int(needed)}
+                + (f" (about {needed / GB:.1f} GB)" if known else ""), "needed_bytes": int(needed)}
     if ram and needed <= vram + ram * 0.75:
         return {"level": "ok", "note": f"Bigger than the {_gb(vram)} of VRAM{detail}: part runs from system RAM, slower",
                 "needed_bytes": int(needed)}
@@ -152,9 +155,10 @@ def mark_best(files, key, fit_field="fit", best_field="best"):
 
 
 
-def recommend_file(name, size, hw, meta=None, runtime="comfyui", context=None, kv_per_token=None):
+def recommend_file(name, size, hw, meta=None, runtime="comfyui", context=None, kv_per_token=None, kv_fixed=None):
     """Explainable heuristic recommendation; never present estimates as benchmarks."""
-    fit = rate_llm(name, size, hw, runtime, context, kv_per_token) if runtime != "comfyui" else rate(name, size, hw, meta)
+    fit = (rate_llm(name, size, hw, runtime, context, kv_per_token, kv_fixed) if runtime != "comfyui"
+           else rate(name, size, hw, meta))
     if fit is None:
         return {"score": None, "label": "Unknown", "reasons": ["Hardware or file size unavailable"], "confidence": "low"}
     if fit["level"] == "bad":
@@ -219,7 +223,7 @@ def importable_gguf(name):
     return "mmproj" not in stem.lower() and not SPLIT_GGUF.search(stem)
 
 
-def gguf_runtime(name, size=None, hw=None, context=None, kv_per_token=None, moe=None):
+def gguf_runtime(name, size=None, hw=None, context=None, kv_per_token=None, moe=None, kv_fixed=None):
     """{"runtime": "llamacpp" | "ollama" | "either", "reason": ..., "ollama_ok": bool} for a GGUF, or None.
 
     hw is the PC that runs llama.cpp and Ollama (the agent's PC): a mixture-of-experts model bigger than its
@@ -235,7 +239,7 @@ def gguf_runtime(name, size=None, hw=None, context=None, kv_per_token=None, moe=
         return {"runtime": "llamacpp", "ollama_ok": False,
                 "reason": "One part of a split model: llama.cpp loads split GGUFs, Ollama can't import them"}
     vram = (hw or {}).get("vram_bytes") or 0
-    if (moe if moe is not None else MOE.search(stem)) and vram and size and llm_memory(size, context or DEFAULT_CONTEXT, kv_per_token) > vram:
+    if (moe if moe is not None else MOE.search(stem)) and vram and size and llm_memory(size, context or DEFAULT_CONTEXT, kv_per_token, kv_fixed) > vram:
         return {"runtime": "llamacpp", "ollama_ok": True,
                 "reason": f"Mixture-of-experts model bigger than your {_gb(vram)} of VRAM: llama.cpp can keep the "
                           "experts in system RAM (--cpu-moe), which runs much faster than Ollama's layer split"}
@@ -286,7 +290,7 @@ def recommended_gguf_among(candidates, runtime):
 
 
 def annotate_listing(listing, hw, llm_hw=None, lmstudio_hw=None, runtime_hw=None, context=None, kv_per_token=None,
-                     moe=None):
+                     moe=None, kv_fixed=None):
     """Rate files for ComfyUI and any configured Lemonade or LM Studio runtime hardware.
 
     runtime_hw maps an LLM server ("llamacpp", "ollama", "lemonade", "lmstudio") to the hardware of the PC it
@@ -294,8 +298,9 @@ def annotate_listing(listing, hw, llm_hw=None, lmstudio_hw=None, runtime_hw=None
     "optimized_for", the server it suits best on the agent's PC (see gguf_runtime).
 
     context is the context length to leave room for (default 8K); kv_per_token, from the GGUF's header,
-    makes that room exact; moe (the header's expert count) replaces guessing mixture-of-experts from names."""
-    llm = {"context": context, "kv_per_token": kv_per_token}
+    makes that room exact (kv_fixed adds the sliding-window and recurrent layers, which don't grow with it);
+    moe (the header's expert count) replaces guessing mixture-of-experts from names."""
+    llm = {"context": context, "kv_per_token": kv_per_token, "kv_fixed": kv_fixed}
     if hw:
         for f in listing["files"]:
             f["fit"] = rate(f["name"], f.get("size_bytes"), hw)
