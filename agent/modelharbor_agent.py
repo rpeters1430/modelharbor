@@ -313,7 +313,9 @@ def worker_lanes(cfg, token, config_path=DEFAULT_CONFIG):
             "lmstudio": cfg.get("lmstudio_url", "http://127.0.0.1:1234"),
             "lemonade": cfg.get("lemonade_url", lemonade_scan.DEFAULT_URL),
             "unsloth": cfg.get("unsloth_url", "http://127.0.0.1:8888"),
-            "llamaserver_key": os.environ.get("LLAMASERVER_API_KEY"),
+            "llamacpp_key": os.environ.get("LLAMACPP_API_KEY"),
+            "llamaserver_key": os.environ.get("LLAMASERVER_API_KEY") or os.environ.get("LLAMACPP_API_KEY"),
+            "unsloth_key": os.environ.get("UNSLOTH_API_KEY"),
             "lemonade_key": os.environ.get("LEMONADE_API_KEY"),
             "lmstudio_key": os.environ.get("LMSTUDIO_API_KEY"),
         }
