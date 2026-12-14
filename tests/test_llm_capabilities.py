@@ -92,3 +92,20 @@ def test_inspect_adds_capabilities_for_llms_only():
     with patch("backend.app.hf_inspect.fetch", return_value=json.dumps(lora).encode()), \
             patch("backend.app.hf_inspect.list_model_files", return_value={"files": []}):
         assert inspect_huggingface("a/b-lora")["capabilities"] is None
+
+
+def test_moe_vision_use_thinking_and_base_tag_detection():
+    api = {"id": "unsloth/Qwen3-30B-A3B-Thinking-GGUF",
+           "tags": ["gguf", "base_model:quantized:Qwen/Qwen3-30B-A3B"],
+           "gguf": {"architecture": "qwen3moe", "expert_count": 128, "chat_template": "{% if tool_declarations %}<tool_response>{% endif %}<think>"}}
+    c = describe(api, [gguf("Qwen3-30B-A3B-Q4_K_M.gguf")])
+    assert "Mixture of Experts (MoE)" in labels(c["features"], True)
+    assert "Tool calling" in labels(c["features"], True)
+    assert "Thinking mode" in labels(c["features"], True)
+    assert "Reasoning" in labels(c["uses"])
+    assert base_repo(api) == "Qwen/Qwen3-30B-A3B"
+
+    vlm = describe({"id": "org/Florence-2-GGUF", "pipeline_tag": "image-to-text"},
+                   [gguf("Florence-2-Q4_K_M.gguf"), gguf("mmproj-F16.gguf")])
+    assert "Vision & image understanding" in labels(vlm["uses"])
+    assert "Vision (image input)" in labels(vlm["features"], True)

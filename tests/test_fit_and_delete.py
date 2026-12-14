@@ -150,3 +150,21 @@ def test_llm_fit_uses_the_lemonade_pc_with_context_headroom():
         (("m-Q4_K_M.gguf", 5 * GB), ("m-Q8_0.gguf", 9 * GB), ("m-F16.gguf", 17 * GB))]}, None, lemonade)
     assert [f.get("llm_best", False) for f in listing["files"]] == [False, True, False]
     assert all("fit" not in f for f in listing["files"])  # no agent hardware: no ComfyUI rating
+
+
+def test_fit_penalizes_q2_without_underscore():
+    from backend.app.fit import GB, recommend_file
+    hw = {"vram_bytes": 16 * GB, "ram_bytes": 32 * GB}
+    q2 = recommend_file("model-q2.gguf", 4 * GB, hw, runtime="llamacpp")
+    q4 = recommend_file("model-q4_k_m.gguf", 4 * GB, hw, runtime="llamacpp")
+    assert any("Aggressive quantization" in r for r in q2["reasons"])
+    assert q2["score"] < q4["score"]
+
+
+def test_hardware_guide_distinguishes_8gb_amd_from_24gb_nvidia():
+    from backend.app.fit import hardware_guide
+    small_amd = hardware_guide(8, 32, "amd", "RX 7600")
+    big_nv = hardware_guide(24, 64, "nvidia", "RTX 4090")
+    assert small_amd["summary"]["max_llm_q4_vram_b"] < big_nv["summary"]["max_llm_q4_vram_b"]
+    assert any("avoid NVIDIA-only" in n for n in small_amd["notes"])
+    assert any("NVFP4" in n for n in big_nv["notes"])

@@ -3,7 +3,7 @@ model type, target ComfyUI folder, trigger words, and candidate files for downlo
 """
 import json
 import re
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from fastapi import HTTPException
 from .hf_repository import list_model_files, validate_repo
 from .sources import fetch
@@ -53,7 +53,7 @@ def parse_hf_url(url_or_repo: str) -> tuple[str, str | None]:
     repo = validate_repo(f"{parts[0]}/{parts[1]}")
     remote_path = None
     if len(parts) >= 4 and parts[2] in ("blob", "resolve") and len(parts) >= 5:
-        remote_path = "/".join(parts[4:])
+        remote_path = unquote("/".join(parts[4:]))
     return repo, remote_path
 
 def detect_base_model(card_data: dict, tags: list[str], repo: str, files: list[dict]) -> tuple[str | None, str | None]:
@@ -94,11 +94,12 @@ def is_llm(pipeline_tag: str | None, tags: list[str], repo: str, files: list[dic
     tag_set = {str(t).lower() for t in tags}
     if pipeline_tag in IMAGE_PIPELINES or tag_set & IMAGE_PIPELINES or "comfy" in repo.lower():
         return False
+    if re.search(r"text[-_ ]?encoder|\bclip\b|\bt5\b|\bumt5\b|\bvae\b|\blora\b", repo.lower()) or tag_set & {"text-encoder", "text_encoder", "vae", "lora"}:
+        return False
     if pipeline_tag in LLM_PIPELINES or tag_set & LLM_PIPELINES:
         return True
     models = [f for f in files if f.get("name", "").lower().endswith(MODEL_EXTENSIONS)]
-    return bool(models) and all(f["name"].lower().endswith(".gguf") for f in models) and \
-        not re.search(r"text[-_ ]?encoder|\bclip\b|\bt5\b|\bvae\b|\blora\b", repo.lower())
+    return bool(models) and all(f["name"].lower().endswith(".gguf") for f in models)
 
 
 MODEL_EXTENSIONS = (".safetensors", ".sft", ".gguf", ".ckpt", ".pt", ".pth", ".bin", ".onnx")
@@ -129,6 +130,11 @@ def detect_model_kind(card_data: dict, tags: list[str], repo: str, files: list[d
     if "embedding" in tag_set or "textual-inversion" in tag_set:
         return "TextualInversion", "embeddings"
     if "unet" in haystack or "diffusion_models" in haystack or "transformer" in haystack:
+        return "Diffusion Model", "diffusion_models"
+    if "checkpoint" not in haystack and "aio" not in haystack and re.search(
+        r"\b(flux(\.1|\.2)?|kontext|qwen[-_ ]?image|z[-_ ]?image|sd[-_ ]?3(\.5)?|wan(\s*video)?|ltx(\s*video)?|hunyuan)\b",
+        haystack,
+    ):
         return "Diffusion Model", "diffusion_models"
     return "Checkpoint", "checkpoints"
 
@@ -265,6 +271,7 @@ def inspect_huggingface(url_or_repo: str, get=None) -> dict:
         "repository": repo,
         "url": f"https://huggingface.co/{repo}",
         "specified_path": remote_path,
+        "pipeline_tag": data.get("pipeline_tag"),
         "model_type": model_type,
         "base_model": base_label,
         "family": family,

@@ -175,7 +175,7 @@ def recommend_file(name, size, hw, meta=None, runtime="comfyui", context=None, k
     if re.search(r"(?<![a-z0-9])(fp32|f32)(?![a-z0-9])", lower):
         score -= 12
         reasons.append("FP32 may use substantially more memory than FP16")
-    if runtime != "comfyui" and re.search(r"q[2-3](?:_|\\b)|iq[1-3]_", lower):
+    if runtime != "comfyui" and re.search(r"q[2-3](?:_|\b)|iq[1-3]_", lower):
         score -= 12
         reasons.append("Aggressive quantization may reduce quality")
     if runtime != "comfyui" and re.search(r"q[45]_k_[ms]", lower):
@@ -341,3 +341,65 @@ def annotate_listing(listing, hw, llm_hw=None, lmstudio_hw=None, runtime_hw=None
     for f in ggufs:
         f["optimized_for"] = gguf_runtime(f["name"], f.get("size_bytes"), (runtime_hw or {}).get("llamacpp") or hw, moe=moe, **llm)
     return listing
+
+
+def hardware_guide(vram_gb, ram_gb, vendor="nvidia", gpu=None):
+    """Summarize what LLM and ComfyUI model tiers a PC with these specs can run."""
+    vram_gb = max(0.0, float(vram_gb or 0))
+    ram_gb = max(0.0, float(ram_gb or 0))
+    vendor = (vendor or "other").lower()
+    if vendor not in ("nvidia", "amd", "intel", "other"):
+        vendor = "other"
+    hw = {"gpu": gpu or (f"{vram_gb:g} GB {vendor.upper()}" if vram_gb else "CPU / RAM"),
+          "vendor": vendor, "vram_bytes": int(vram_gb * GB), "ram_bytes": int(ram_gb * GB)}
+
+    def _fit_tier(need_gb):
+        need_bytes = int(need_gb * GB)
+        if hw["vram_bytes"] and need_bytes <= hw["vram_bytes"] - HEADROOM:
+            return "good", f"Fits in {vram_gb:g} GB VRAM (fast)"
+        if hw["ram_bytes"] and need_bytes <= hw["ram_bytes"] // 2 + hw["vram_bytes"]:
+            return "ok", "Runs with CPU/RAM offload (slower)"
+        return "bad", "Too large for this VRAM + RAM"
+
+    llm_vram_budget = max(0.0, (vram_gb - 1.5) / LLM_OVERHEAD_RATIO)
+    llm_total_budget = max(0.0, (vram_gb + ram_gb * 0.5 - 1.5) / LLM_OVERHEAD_RATIO)
+    max_q4_vram_b = round(llm_vram_budget / 0.62, 1)
+    max_q4_offload_b = round(llm_total_budget / 0.62, 1)
+
+    llm_tiers = [
+        ("Small & Fast (1B–4B)", 2.8, "Qwen3-4B, Gemma 3 4B, SmolVLM"),
+        ("Everyday Chat, Code & VLM (7B–9B)", 5.5, "Qwen3-8B, Llama 3.1 8B, Qwen2.5-VL-7B"),
+        ("Mid-Size & Captioning (12B–14B)", 8.8, "Gemma 3 12B, Qwen3-14B, Phi-4 14B"),
+        ("Strong Reasoning & MoE (24B–32B)", 18.5, "Qwen3-30B-A3B MoE, Mistral-Small-24B, QwQ-32B"),
+        ("Large Local Models (70B–72B)", 42.0, "Llama 3.3 70B, Qwen2.5-72B"),
+    ]
+    comfy_tiers = [
+        ("SD 1.5 (Text-to-Image)", 2.5, "SD 1.5 checkpoints, LoRAs & ControlNets"),
+        ("SDXL / Pony / Illustrious", 6.5, "SDXL 1.0, Pony, Illustrious FP16/FP8"),
+        ("FLUX / Kontext / Z-Image / Qwen-Image (FP8 / GGUF)", 11.5, "FLUX.1-dev/Kontext FP8, Z-Image Turbo, Qwen-Image-Edit Q4/FP8"),
+        ("Video Generation (Wan 2.2 / LTX / Hunyuan FP8)", 14.5, "Wan 2.1/2.2, LTX-Video, HunyuanVideo 480p–720p"),
+        ("Full Precision DiT (BF16 / FP16)", 23.0, "FLUX.1, Qwen-Image, Wan 14B BF16 without quant loss"),
+    ]
+
+    notes = []
+    if vendor == "nvidia":
+        notes.append("NVIDIA GPU supports CUDA, FP8, and Blackwell/Ada formats like NVFP4 and Nunchaku SVDQuant.")
+    elif vendor == "amd":
+        notes.append("AMD GPU: prefer FP8/FP16 or GGUF models; avoid NVIDIA-only NVFP4/MXFP4/Nunchaku files.")
+    else:
+        notes.append("Prefer GGUF (Q4_K_M / Q5_K_M) or FP8/FP16 models; avoid NVIDIA-only NVFP4/Nunchaku files.")
+    if vram_gb <= 8 and ram_gb >= 32:
+        notes.append("With 8 GB or less VRAM and 32+ GB RAM, MoE LLMs (like Qwen3-30B-A3B) and GGUF image models offload well.")
+
+    return {
+        "hardware": hw,
+        "summary": {
+            "max_llm_q4_vram_b": max_q4_vram_b,
+            "max_llm_q4_offload_b": max_q4_offload_b,
+        },
+        "llm": [{"tier": t, "need_gb": g, "examples": ex, "level": lvl, "note": n}
+                for t, g, ex in llm_tiers for lvl, n in [_fit_tier(g)]],
+        "comfyui": [{"tier": t, "need_gb": g, "examples": ex, "level": lvl, "note": n}
+                    for t, g, ex in comfy_tiers for lvl, n in [_fit_tier(g)]],
+        "notes": notes,
+    }
