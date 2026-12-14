@@ -115,3 +115,19 @@ def test_agent_token_can_run_benchmarks_with_a_separate_dashboard_token(tmp_path
     done = client.post(f"/api/benchmarks/{made.json()['id']}/result", headers=agent, json={"agent": "pc", "tokens_per_sec": 10.0})
     assert done.status_code == 200
     assert client.get("/api/benchmarks/next", params={"agent": "pc"}, headers=dash).status_code == 403
+
+
+def test_benchmark_asks_each_server_for_the_name_it_knows():
+    asked = []
+
+    class Session:
+        def post(self, url, json=None, **kw):
+            asked.append(json["model"])
+            return FakeResponse(lines=['data: {"choices":[{"delta":{"content":"Hi"}}]}', "data: [DONE]"])
+
+    urls = {r: "http://127.0.0.1:1" for r in ("llamacpp", "llamaserver", "lmstudio")}
+    for job in ({"runtime": "llamacpp", "model_name": "Qwen3-8B.Q8_0.gguf", "path": "/models/Qwen3-8B.Q8_0.gguf"},
+                {"runtime": "lmstudio", "model_name": "Qwen3 8B", "path": "lmstudio://qwen/qwen3-8b"},
+                {"runtime": "llamaserver", "model_name": "org/repo:Q4_K_M", "path": "llamaserver://org/repo:Q4_K_M"}):
+        benchmark_worker.run_benchmark(Session(), job, urls)
+    assert asked == ["Qwen3-8B.Q8_0", "qwen/qwen3-8b", "org/repo:Q4_K_M"]

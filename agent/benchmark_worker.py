@@ -2,6 +2,7 @@
 import json
 import time
 import requests
+import llamacpp_scan
 from status import post_result
 
 
@@ -96,9 +97,19 @@ def benchmark_openai(session, base_url, model_name, prompt, api_key=None):
     }
 
 
+def request_name(job):
+    """The name the job's server knows the model by, which is not always the name the inventory shows."""
+    runtime, name, path = job.get("runtime"), job.get("model_name") or "", job.get("path") or ""
+    if runtime == "llamacpp":  # listed by file name; llama-server and llama-swap drop the .gguf
+        return llamacpp_scan.model_id(name)
+    if runtime == "lmstudio" and path.startswith("lmstudio://"):  # listed by display name
+        return path[len("lmstudio://"):]
+    return name
+
+
 def run_benchmark(session, job, urls):
     runtime = job.get("runtime")
-    model_name = job.get("model_name") or ""
+    model_name = request_name(job)
     prompt = job.get("prompt") or "Explain quantization in two sentences."
     if runtime == "ollama":
         return benchmark_ollama(session, urls["ollama"], model_name, prompt)
