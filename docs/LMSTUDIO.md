@@ -29,7 +29,7 @@ The PC's agent asks LM Studio to download the model and follows its job status u
 
 ## Load and unload
 
-Open an LM Studio model from the library. The integration uses LM Studio’s documented [load](https://lmstudio.ai/docs/developer/rest/load) and [unload](https://lmstudio.ai/docs/developer/rest/unload) endpoints. The details panel shows runtime metadata and loaded instances. Choose a context length up to LM Studio's reported model limit, then select **Load in LM Studio**. Use **Unload** beside a loaded instance to unload it. Requests run through the PC's agent; LM Studio must be running and its API reachable.
+Open an LM Studio model from the library. The integration uses LM Studio’s documented [load](https://lmstudio.ai/docs/developer/rest/load) and [unload](https://lmstudio.ai/docs/developer/rest/unload) endpoints. The details panel shows runtime metadata and loaded instances. Choose a context length from the presets or enter any value up to LM Studio's reported model limit, then select **Load in LM Studio** (or **Change context & reload** if the model is already loaded, which unloads the active instance and reloads it with the new context in one step). Use **Unload** beside a loaded instance to unload it. Requests run through the PC's agent; LM Studio must be running and its API reachable.
 
 ## Troubleshooting
 

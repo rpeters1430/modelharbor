@@ -7,6 +7,11 @@ import os
 import subprocess
 from pathlib import Path
 from urllib.parse import quote
+try:
+    import gguf_local
+    import llamaswap
+except ImportError:
+    from . import gguf_local, llamaswap
 
 LOG = logging.getLogger("modelharbor.llamacpp")
 DEFAULT_RESTART = ["docker", "restart", "llama-cpp"]
@@ -91,9 +96,10 @@ def is_projector(name):
     return lower.startswith("mmproj") or lower.endswith(".mmproj.gguf")
 
 
-def scan(root: Path, device: str):
+def scan(root: Path, device: str, config_dir=None, default_args=None):
     """GGUF models directly in the folder (subfolders are ignored, like llama-server does).
-    Vision projectors are not listed as models; a model's own projector is noted in its runtime_meta."""
+    Vision projectors are not listed as models; a model's own projector, GGUF metadata, and
+    llama-swap config (when config_dir is set) are noted in runtime_meta."""
     if not root.is_dir():
         raise ValueError(f"llama.cpp models folder does not exist: {root}")
     files = [p for p in sorted(root.iterdir())
@@ -107,13 +113,29 @@ def scan(root: Path, device: str):
             stat = path.stat()
         except OSError:
             continue
-        found.append({"device": device, "path": str(path), "name": path.name, "kind": "llamacpp/gguf",
-                      "size_bytes": stat.st_size, "modified_ns": stat.st_mtime_ns,
-                      "file_id": f"{stat.st_dev}:{stat.st_ino}" if stat.st_ino else None})
+        rec = {"device": device, "path": str(path), "name": path.name, "kind": "llamacpp/gguf",
+               "size_bytes": stat.st_size, "modified_ns": stat.st_mtime_ns,
+               "file_id": f"{stat.st_dev}:{stat.st_ino}" if stat.st_ino else None}
         mid = model_id(path)
+        meta = {}
         projector = projectors.get(f"mmproj-{mid}.gguf".lower()) or projectors.get(f"{mid}.mmproj.gguf".lower())
         if projector:
-            found[-1]["runtime_meta"] = {"projector": projector}
+            meta["projector"] = projector
+        gguf = gguf_local.read_local_gguf(path)
+        if gguf:
+            meta.update(gguf)
+        if config_dir:
+            swap_cfg = llamaswap.read_model_config(config_dir, mid, default_args)
+            meta["runtime"] = "llamacpp"
+            meta["model_id"] = mid
+            meta["context_length"] = swap_cfg["context_length"]
+            meta["thinking"] = swap_cfg["thinking"]
+            meta["config_editable"] = True
+            thinking_supported = meta.get("thinking_supported")
+            meta["thinking_editable"] = bool(thinking_supported) or swap_cfg["thinking"] in ("on", "off")
+        if meta:
+            rec["runtime_meta"] = meta
+        found.append(rec)
     return found
 
 

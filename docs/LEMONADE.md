@@ -53,3 +53,7 @@ When Lemonade listens on your network, start it with an API key so other devices
 - **Aliases.** Lemonade often lists one file under several names (`gemma4-12b`, `extra.gemma4-12b`, `gemma4:12b`). ModelHarbor counts each file once, marks the extra names as aliases, and a link made on one name applies to all of them.
 - **The Lemonade PC's hardware.** Each sync reads Lemonade's `/api/v1/system-info`, so download advice for GGUF files uses the GPU, VRAM, RAM and free disk of the machine Lemonade runs on, which may not be the agent's PC. The rating leaves about 10% plus 1.5 GB above the weights for an 8K context. The PC card on the Devices page shows that machine.
 - **Disk check.** Before a pull, the agent checks Lemonade's free model storage and refuses the download if the file plus 2 GB doesn't fit.
+
+## Edit context length and thinking mode
+
+During inventory sync, the agent reads each model's `recipe_options`, labels (such as `reasoning`), and loaded status from `/api/v1/health`. Open a Lemonade model in the dashboard to change its context length (`ctx_size`) and, for reasoning models using the `llamacpp` recipe, toggle thinking **On**, **Off**, or **Default** (`--reasoning on|off` in `llamacpp_args`). The agent unloads the model if it is already loaded and calls `/api/v1/load` with `save_options: true` so the settings are persisted and take effect immediately.

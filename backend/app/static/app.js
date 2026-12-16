@@ -242,7 +242,12 @@ function modelRow(m){
  const pills=text("div","","model-pills");
  const rt=m.device.includes(":")?m.device.split(":").pop():"";
  if(rt)pills.append(text("span",providerName(rt),"pill pill-runtime"));
- if(m.runtime_meta&&(["loaded","loading"].includes(m.runtime_meta.status)||(Array.isArray(m.runtime_meta.loaded_instances)&&m.runtime_meta.loaded_instances.length)))pills.append(text("span","● Loaded","pill pill-loaded"));
+ if(m.runtime_meta&&(["loaded","loading"].includes(m.runtime_meta.status)||(Array.isArray(m.runtime_meta.loaded_instances)&&m.runtime_meta.loaded_instances.length)||m.runtime_meta.loaded))pills.append(text("span","● Loaded","pill pill-loaded"));
+ if(m.runtime_meta&&m.runtime_meta.context_length)pills.append(text("span",ctxLabel(m.runtime_meta.context_length)+" ctx","pill pill-muted"));
+ if(m.runtime_meta&&(m.runtime_meta.thinking_supported||m.runtime_meta.thinking==="on"||m.runtime_meta.thinking==="off")){
+  const th=m.runtime_meta.thinking;
+  pills.append(text("span",th==="on"?"Thinking on":th==="off"?"Thinking off":"Thinking","pill "+(th==="off"?"pill-muted":"pill-thinking")));
+ }
  if(m.source)pills.append(text("span","✓ "+providerName(m.source.provider),"pill pill-verified"));
  if(m.update)pills.append(text("span","⬆ Update","pill pill-update"));
  if(isUnmatched(m))pills.append(text("span","Unmatched","pill pill-warn"));
@@ -508,32 +513,175 @@ async function queueLmStudioAction(model,action,instanceId,contextLength,status)
 }
 // llama-server router mode: load or unload a GGUF from its models folder through the PC's agent.
 const LLAMACPP_STATUS={loaded:"Loaded",loading:"Loading…",unloaded:"Not loaded",sleeping:"Sleeping (unloads when idle)",failed:"Failed to load: check llama-server's log",downloading:"Downloading",incomplete:"Download incomplete: download it again to resume",downloaded:"Downloaded"};
+// Per-model context length & thinking toggle editor for installed LLMs (llama.cpp/llama-swap, Ollama, LM Studio, Lemonade).
+function renderModelConfigEditor(m,container,opts){
+ const meta=m.runtime_meta||{};
+ const maxCtx=Number(meta.max_context_length)||0;
+ const currentCtx=Number(meta.context_length)||0;
+ const defaultCtx=opts.defaultCtx||8192;
+ const initialCtx=currentCtx||(maxCtx?Math.min(defaultCtx,maxCtx):defaultCtx);
+ const thinkingSupported=meta.thinking_supported===true||meta.thinking==="on"||meta.thinking==="off";
+ const thinkingEditable=!!meta.thinking_editable&&thinkingSupported;
+
+ const card=text("div","","model-config-card");
+ const headerRow=text("div","","model-config-head");
+ headerRow.append(text("strong","Model settings"));
+ const summaryParts=[];
+ if(currentCtx)summaryParts.push("Current "+ctxLabel(currentCtx)+" ("+currentCtx.toLocaleString()+")");
+ if(maxCtx)summaryParts.push("Max "+ctxLabel(maxCtx));
+ if(summaryParts.length)headerRow.append(text("span",summaryParts.join(" · "),"model-sub"));
+ card.append(headerRow);
+
+ // Context length presets + numeric input
+ const ctxGroup=text("div","","config-field");
+ ctxGroup.append(text("label","Context length (tokens)","config-label"));
+ const presets=text("div","","config-presets");
+ const input=document.createElement("input");
+ input.type="number";input.min="512";input.max=String(maxCtx||1048576);input.step="512";
+ input.value=String(initialCtx);input.setAttribute("aria-label","Context length");
+ input.className="config-ctx-input";
+
+ const presetValues=CONTEXTS.filter(n=>!maxCtx||n<=maxCtx);
+ if(maxCtx&&!presetValues.includes(maxCtx)&&maxCtx>=512)presetValues.push(maxCtx);
+ const presetBtns=[];
+ const syncPresetActive=()=>{
+  const val=Number(input.value);
+  presetBtns.forEach(({btn,val:pv})=>btn.classList.toggle("active",val===pv));
+ };
+ presetValues.forEach(pv=>{
+  const label=maxCtx&&pv===maxCtx&&!CONTEXTS.includes(pv)?"Max ("+ctxLabel(pv)+")":ctxLabel(pv);
+  const b=text("button",label,"config-chip");b.type="button";
+  if(readOnly)b.disabled=true;
+  b.addEventListener("click",()=>{input.value=String(pv);syncPresetActive();});
+  presetBtns.push({btn:b,val:pv});presets.append(b);
+ });
+ input.addEventListener("input",syncPresetActive);
+ if(readOnly)input.disabled=true;
+ syncPresetActive();
+ ctxGroup.append(presets,input);
+ card.append(ctxGroup);
+
+ // Thinking mode control (shown only when the model supports thinking)
+ let selectedThinking=thinkingEditable?(meta.thinking||"auto"):null;
+ if(thinkingSupported){
+  const thGroup=text("div","","config-field");
+  thGroup.append(text("label","Thinking mode","config-label"));
+  if(thinkingEditable){
+   const seg=text("div","","config-segmented");
+   const modes=[["on","On"],["off","Off"],["auto","Default"]];
+   const modeBtns=[];
+   const syncThinking=()=>{modeBtns.forEach(({btn,val})=>btn.classList.toggle("active",selectedThinking===val));};
+   modes.forEach(([val,lbl])=>{
+    const b=text("button",lbl,"config-seg-btn");b.type="button";
+    if(readOnly)b.disabled=true;
+    b.addEventListener("click",()=>{selectedThinking=val;syncThinking();});
+    modeBtns.push({btn:b,val});seg.append(b);
+   });
+   syncThinking();
+   thGroup.append(seg);
+  }else{
+   thGroup.append(text("p","Supported by this model · "+opts.label+" toggles thinking per chat request.","muted"));
+  }
+  card.append(thGroup);
+ }
+
+ if(opts.hint)card.append(text("p",opts.hint,"muted"));
+
+ const status=text("p","","muted");
+ if(!readOnly){
+  const applyLabel=opts.applyLabel||(opts.isLoaded?"Save & reload":"Save settings");
+  const applyBtn=text("button",applyLabel,"primary");applyBtn.type="button";
+  applyBtn.addEventListener("click",async()=>{
+   const ctxVal=Number(input.value);
+   const limit=maxCtx||2097152;
+   if(!Number.isInteger(ctxVal)||ctxVal<512||ctxVal>limit){
+    status.textContent="Enter a whole context length between 512 and "+limit.toLocaleString()+".";return;
+   }
+   applyBtn.disabled=true;status.textContent="Sending settings to the PC's agent…";
+   try{
+    const payload={device:m.device,path:m.path,context_length:ctxVal};
+    if(thinkingEditable&&selectedThinking)payload.thinking=selectedThinking;
+    let job=await apiRequest("/api/model-config","POST",payload);
+    while(job.state==="queued"||job.state==="running"){
+     if(!$("detail-dialog").open||!currentModel||currentModel.device!==m.device||currentModel.path!==m.path)return;
+     status.textContent=job.state==="queued"?"Waiting for the PC's agent…":"Applying settings on "+opts.label+"…";
+     await new Promise(r=>setTimeout(r,2000));
+     job=await apiRequest("/api/model-config/"+encodeURIComponent(job.id));
+    }
+    if(job.state==="failed"){
+     status.textContent="Settings update failed: "+(job.error||"unknown error");
+     applyBtn.disabled=false;return;
+    }
+    const okMsg=opts.isLoaded?"✓ Settings saved and model reloaded.":"✓ Settings saved.";
+    status.textContent=okMsg;showNotice(okMsg);
+    await refresh();
+    const fresh=models.find(x=>x.device===m.device&&x.path===m.path);
+    if(fresh&&$("detail-dialog").open&&currentModel&&currentModel.device===m.device&&currentModel.path===m.path)details(fresh);
+   }catch(err){status.textContent=err.message;applyBtn.disabled=false;}
+  });
+  const actions=text("div","","runtime-action-row");
+  actions.append(applyBtn);
+  card.append(actions,status);
+ }else{
+  card.append(status);
+ }
+ container.append(card);
+}
 function renderLlamaCpp(m){
  const box=$("runtime-box"),meta=m.runtime_meta||{},state=meta.status||"unknown",router=m.kind.startsWith("llamaserver/"),label=router?"llama-server":"llama.cpp";
  box.append(text("h3",label,"section-title"));
- box.append(text("p",router&&state==="unknown"?"llama-server reported a status this version does not know.":state==="unknown"?"The PC's agent couldn't reach llama-server on its last sync. Set llamacpp_url in its config to show load status and Load/Unload here.":"Status: "+(LLAMACPP_STATUS[state]||state)+" · model name "+(meta.model_id||m.name.replace(/\.gguf$/i,""))+(meta.source?" · from the server's "+({cache:"download cache",models_dir:"models folder",preset:"presets"})[meta.source]:"")+(meta.context_length?" · trained for up to "+ctxLabel(meta.context_length):""),"muted"));
+ box.append(text("p",router&&state==="unknown"?"llama-server reported a status this version does not know.":state==="unknown"?"The PC's agent couldn't reach llama-server on its last sync. Set llamacpp_url in its config to show load status and Load/Unload here.":"Status: "+(LLAMACPP_STATUS[state]||state)+" · model name "+(meta.model_id||m.name.replace(/\.gguf$/i,""))+(meta.source?" · from the server's "+({cache:"download cache",models_dir:"models folder",preset:"presets"})[meta.source]:"")+(meta.max_context_length?" · trained for up to "+ctxLabel(meta.max_context_length):meta.context_length?" · context "+ctxLabel(meta.context_length):""),"muted"));
  if(meta.projector)box.append(text("p","Vision: loads with its projector "+meta.projector+" (--mmproj), which is deleted with the model.","muted"));
- if(state==="unknown"||readOnly||["downloading","incomplete"].includes(state))return;
- const status=text("p","","muted"),row=text("div","","runtime-action-row");
- const action=["loaded","loading","sleeping"].includes(state)?"unload":"load";
- const button=text("button",action==="load"?"Load in "+label:"Unload from "+label,action==="load"?"primary":"repo-action");button.type="button";
- button.addEventListener("click",async()=>{
-  button.disabled=true;status.textContent="Sending request to the PC's agent…";
-  try{
-   let job=await apiRequest(router?"/api/llamaserver/actions":"/api/llamacpp/actions","POST",{device:m.device,path:m.path,action});
-   while(job.state==="queued"||job.state==="running"){
-    status.textContent=job.state==="queued"?"Waiting for the PC's agent…":(action==="load"?"llama-server is loading the model…":"llama-server is unloading the model…");
-    await new Promise(r=>setTimeout(r,2500));job=(await apiRequest("/api/downloads")).find(x=>x.id===job.id)||job;
-   }
-   if(job.state==="failed"){status.textContent=label+" request failed: "+(job.error||"unknown error");button.disabled=false;return;}
-   status.textContent=action==="load"?"Loaded. The status updates after the agent's rescan.":"Unloaded. The status updates after the agent's rescan.";
-  }catch(err){status.textContent=err.message;button.disabled=false;}
- });
- row.append(button);box.append(row,status);
+ if(state!=="unknown"&&!readOnly&&!["downloading","incomplete"].includes(state)){
+  const status=text("p","","muted"),row=text("div","","runtime-action-row");
+  const action=["loaded","loading","sleeping"].includes(state)?"unload":"load";
+  const button=text("button",action==="load"?"Load in "+label:"Unload from "+label,action==="load"?"primary":"repo-action");button.type="button";
+  button.addEventListener("click",async()=>{
+   button.disabled=true;status.textContent="Sending request to the PC's agent…";
+   try{
+    let job=await apiRequest(router?"/api/llamaserver/actions":"/api/llamacpp/actions","POST",{device:m.device,path:m.path,action});
+    while(job.state==="queued"||job.state==="running"){
+     status.textContent=job.state==="queued"?"Waiting for the PC's agent…":(action==="load"?"llama-server is loading the model…":"llama-server is unloading the model…");
+     await new Promise(r=>setTimeout(r,2500));job=(await apiRequest("/api/downloads")).find(x=>x.id===job.id)||job;
+    }
+    if(job.state==="failed"){status.textContent=label+" request failed: "+(job.error||"unknown error");button.disabled=false;return;}
+    status.textContent=action==="load"?"Loaded. The status updates after the agent's rescan.":"Unloaded. The status updates after the agent's rescan.";
+   }catch(err){status.textContent=err.message;button.disabled=false;}
+  });
+  row.append(button);box.append(row,status);
+ }
+ if(!router){
+  if(meta.config_editable){
+   const active=["loaded","loading"].includes(state);
+   renderModelConfigEditor(m,box,{label:"llama.cpp",isLoaded:active,defaultCtx:32768,
+    hint:active?"Updates this model's llama-swap config in place and reloads it.":"Updates this model's llama-swap YAML so the next load uses these settings."});
+  }else{
+   box.append(text("p","Set llamaswap_config_dir in the PC agent's config to edit context length and thinking mode here.","muted"));
+  }
+ }
+}
+function renderOllama(m){
+ const box=$("runtime-box"),meta=m.runtime_meta||{},caps=Array.isArray(meta.capabilities)?meta.capabilities:[];
+ box.append(text("h3","Ollama","section-title"));
+ const info=[meta.loaded?"Loaded in memory":"Not loaded",meta.max_context_length?"Max context "+ctxLabel(meta.max_context_length):"",caps.length?"Capabilities: "+caps.join(", "):""].filter(Boolean).join(" · ");
+ if(info)box.append(text("p",info,"muted"));
+ renderModelConfigEditor(m,box,{label:"Ollama",isLoaded:!!meta.loaded,defaultCtx:8192,
+  hint:meta.loaded?"Updates num_ctx in place via Ollama /api/create and reloads the active model.":"Updates this model's default num_ctx in place via Ollama /api/create."});
+}
+function renderLemonade(m){
+ const box=$("runtime-box"),meta=m.runtime_meta||{},labels=Array.isArray(meta.labels)?meta.labels:[];
+ box.append(text("h3","Lemonade","section-title"));
+ const info=[meta.loaded?"Loaded":"Not loaded",meta.recipe?"Recipe: "+meta.recipe:"",labels.length?"Labels: "+labels.join(", "):""].filter(Boolean).join(" · ");
+ if(info)box.append(text("p",info,"muted"));
+ renderModelConfigEditor(m,box,{label:"Lemonade",isLoaded:!!meta.loaded,defaultCtx:8192,
+  applyLabel:"Save & load",
+  hint:"Persists options in Lemonade and reloads the model so changes apply immediately."});
 }
 function renderLmStudio(m){
  const box=$("runtime-box");box.replaceChildren();
  if(m.kind.startsWith("llamacpp/")||m.kind.startsWith("llamaserver/")){box.hidden=false;renderLlamaCpp(m);return;}
+ if(m.kind.startsWith("ollama/")){box.hidden=false;renderOllama(m);return;}
+ if(m.kind.startsWith("lemonade/")){box.hidden=false;renderLemonade(m);return;}
  box.hidden=!m.kind.startsWith("lmstudio/");if(box.hidden)return;
  const meta=m.runtime_meta||{},quant=meta.quantization||{},loaded=Array.isArray(meta.loaded_instances)?meta.loaded_instances:[],runtimeAgent=agents.find(a=>a.device===m.device.replace(/:lmstudio$/, "")),runtime=runtimeAgent?.lmstudio;
  const heading=text("h3","LM Studio","section-title");box.append(heading);
@@ -541,12 +689,13 @@ function renderLmStudio(m){
  const status=text("p",runtime&&runtime.status==="unavailable"?(runtime.error||"LM Studio is unavailable"):"","muted");box.append(status);
  if(!runtimeAgent||!runtimeAgent.online||!runtime||runtime.status!=="connected"){box.append(text("p","LM Studio actions are unavailable until the PC's agent reconnects.","muted"));return;}
  if(loaded.length){
-  loaded.forEach(instance=>{const row=text("div","","runtime-action-row");row.append(text("span","Loaded"+(instance.context_length?" · "+Number(instance.context_length).toLocaleString()+" context":""),"model-sub"));const button=text("button","Unload","repo-action");button.type="button";button.addEventListener("click",()=>{button.disabled=true;queueLmStudioAction(m,"unload",instance.id,null,status).finally(()=>{button.disabled=false;});});row.append(button);box.append(row);});
- }else{
-  const max=Number(meta.max_context_length)||0;
-  if(!max){box.append(text("p","LM Studio did not report a maximum context length, so ModelHarbor cannot safely load this model.","muted"));return;}
-  const row=text("div","","runtime-action-row"),label=document.createElement("label");label.textContent="Context length";const input=document.createElement("input");input.type="number";input.min="1";input.max=String(max);input.step="1";input.value=String(Math.min(8192,max));input.setAttribute("aria-label","Context length");const button=text("button","Load in LM Studio","primary");button.type="button";button.addEventListener("click",()=>{const value=Number(input.value);if(!Number.isInteger(value)||value<1||value>max){status.textContent="Enter a context length from 1 to "+max.toLocaleString()+".";return;}button.disabled=true;queueLmStudioAction(m,"load",null,value,status).finally(()=>{button.disabled=false;});});row.append(label,input,button);box.append(row);
+  loaded.forEach(instance=>{const row=text("div","","runtime-action-row");row.append(text("span","Loaded"+(instance.context_length?" · "+Number(instance.context_length).toLocaleString()+" context":""),"model-sub"));if(!readOnly){const button=text("button","Unload","repo-action");button.type="button";button.addEventListener("click",()=>{button.disabled=true;queueLmStudioAction(m,"unload",instance.id,null,status).finally(()=>{button.disabled=false;});});row.append(button);}box.append(row);});
  }
+ const max=Number(meta.max_context_length)||0;
+ if(!max){box.append(text("p","LM Studio did not report a maximum context length, so ModelHarbor cannot safely load this model.","muted"));return;}
+ renderModelConfigEditor(m,box,{label:"LM Studio",isLoaded:loaded.length>0,defaultCtx:8192,
+  applyLabel:loaded.length?"Change context & reload":"Load in LM Studio",
+  hint:loaded.length?"Unloads the active instance and reloads with the new context length.":"Loads this model in LM Studio with the chosen context length."});
 }
 function renderBenchmarkBox(m){
  const box=$("benchmark-box");box.replaceChildren();
@@ -614,6 +763,8 @@ function details(m){
   ...(m.source?{Source:providerName(m.source.provider)+" · "+m.source.model_name+(m.source.version_name?" — "+m.source.version_name:"")+(m.source.provider==="civitai"?(m.source.weights_match?" (same weights; file info differs)":m.source.verified?" (exact hash match)":" (linked by hand, hash differs)"):m.source.reported_by?" (reported by "+providerName(m.source.provider)+")":isLlmServer(m)?" (linked by hand)":"")}:{"Source":isLlmServer(m)?"Not linked to Hugging Face yet":!m.sha256?"Waiting for the PC's agent to hash this file":m.kind.startsWith("ollama/")?"Not on the Ollama registry":m.source_checked?"Not found on Civitai":"Checking Civitai…"}),
   ...(baseModelVal?{"Base model":baseModelVal}:{}),
   ...(m.kind.startsWith("lmstudio/")?{"LM Studio model key":runtimeMeta.model_key||m.checkpoint,"Architecture":runtimeMeta.architecture||"Unknown","Format":runtimeMeta.format||"Unknown","Quantization":runtimeQuant.name||"Unknown","Maximum context":runtimeMeta.max_context_length?Number(runtimeMeta.max_context_length).toLocaleString():"Unknown"}:{}),
+  ...(!m.kind.startsWith("lmstudio/")&&(runtimeMeta.context_length||runtimeMeta.max_context_length)?{"Context":[runtimeMeta.context_length?Number(runtimeMeta.context_length).toLocaleString()+" configured":"",runtimeMeta.max_context_length?Number(runtimeMeta.max_context_length).toLocaleString()+" max":""].filter(Boolean).join(" / ")}:{}),
+  ...(runtimeMeta.thinking_supported?{"Thinking":runtimeMeta.thinking==="on"?"On":runtimeMeta.thinking==="off"?"Off":runtimeMeta.thinking_editable?"Default (auto)":"Supported (per request)"}:{}),
   ...(m.source&&m.source.weight?{"Recommended weight":m.source.weight+" (median in the creator's example images)"}:{}),
   ...(m.update?{Update:m.update.version_name}:{}),
   ...(m.checkpoint?{Checkpoint:m.checkpoint}:{}),

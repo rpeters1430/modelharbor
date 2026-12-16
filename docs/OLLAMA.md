@@ -21,3 +21,9 @@ The import uses the exact GGUF filename as the Hugging Face tag (for example, hf
 Only single-file GGUF model files are offered to Ollama. Non-GGUF files, mmproj projectors, and split GGUF shards must use a different import workflow. Public repositories work directly. For private Hugging Face repositories, follow Ollama's Hugging Face instructions (https://huggingface.co/docs/hub/en/ollama) to configure repository access for Ollama; setting a token only in ModelHarbor does not authenticate Ollama's own pull.
 
 Ollama is queried locally by default; avoid exposing its unauthenticated API to untrusted networks.
+
+## Edit context length and view thinking capability
+
+During inventory sync, the agent queries `/api/show` and `/api/ps` to read each model's max context length, configured `num_ctx`, loaded state, and capabilities (such as `thinking`, `tools`, and `vision`).
+
+Open an Ollama model in the dashboard to change its context length using the preset chips or a custom token count. The PC's agent updates the model's `num_ctx` in place via `/api/create` (preserving existing parameters) and, if the model is currently loaded, unloads and reloads it so the new context takes effect immediately. Models that support thinking show a **Thinking** badge; Ollama controls thinking per chat request rather than as a saved model setting.

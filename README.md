@@ -15,6 +15,7 @@ Self-hosted, mobile-friendly AI model inventory and management dashboard for **C
 - llama.cpp: hash-checked Hugging Face GGUF downloads straight into `llama-server`'s models folder, which then restarts so the model is ready. With [llama-swap](https://github.com/mostlygeek/llama-swap), the agent writes a model file for each GGUF instead. See [llama.cpp setup](docs/LLAMACPP.md).
 - llama-server in router mode, on this PC or another: view, download, load, unload and delete its models through its API, and find the best GGUF for its hardware under **Browse → Best for llama.cpp**.
 - Ollama, Lemonade and LM Studio inventory from their local APIs, with one-click import of Hugging Face GGUF files. Each is shown only while the PC's agent can reach it. LM Studio also supports queued load/unload actions; see [LM Studio setup](docs/LMSTUDIO.md).
+- Edit installed LLM settings from the model details panel: pick or type a context length (reloading active models in place across llama-swap, Ollama, LM Studio, and Lemonade) and toggle thinking mode on or off for reasoning models in llama-swap and Lemonade.
 - Multi-platform Docker image published to GitHub Container Registry (GHCR).
 
 > **Current scope:** Exact SHA-256 source identification applies to files with accessible local hashes. Runtime-managed Ollama, Lemonade and LM Studio models use their respective APIs; LM Studio downloads are provider-managed and are not SHA-256 verified by ModelHarbor. See [docs/SOURCES_AND_UPDATES.md](docs/SOURCES_AND_UPDATES.md).

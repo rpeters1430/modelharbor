@@ -19,7 +19,7 @@ from .hf_repository import list_model_files, validate_repo
 from .hf_inspect import inspect_huggingface, recommend_primary
 from .suggest_matches import suggest_matches, link_huggingface
 from . import gguf_meta
-from . import benchmarks, browse, converts, deletes, downloads, fit, civitai_credentials, llamaserver, workflow_audit
+from . import benchmarks, browse, converts, deletes, downloads, fit, civitai_credentials, llamaserver, llm_config, workflow_audit
 from .sources import CIVITAI_HOSTS, _civitai_model, _file_sha, fetch
 from .sources import annotate, ignore_key, civitai_check, civitai_link, civitai_unlink, civitai_versions, ensure_tables as ensure_source_tables, start_worker
 from .hash_matches import ensure_tables, queue_job, claim_job, finish_job, get_job, select_match, selected_for_inventory
@@ -53,9 +53,9 @@ async def revalidate_dashboard(request, call_next):
 # Routes the PC's agents call: report inventory and status, claim jobs, and report their progress and results.
 AGENT_ROUTES = re.compile(r"^(?:POST /api/(?:inventory|agents/heartbeat|agents/status)"
                           r"|GET /api/agents/[^/]+/scan-request"
-                          r"|GET /api/(?:hash-jobs|downloads|converts|deletes|benchmarks)/next"
+                          r"|GET /api/(?:hash-jobs|downloads|converts|deletes|benchmarks|model-config)/next"
                           r"|GET /api/downloads/cleanup-next"
-                          r"|POST /api/(?:hash-jobs|downloads|converts|deletes|benchmarks)/[^/]+/result"
+                          r"|POST /api/(?:hash-jobs|downloads|converts|deletes|benchmarks|model-config)/[^/]+/result"
                           r"|POST /api/downloads/[^/]+/(?:progress|cleanup-result))$")
 # Read-only requests a viewer token may make besides GETs: analysing a workflow stores nothing.
 VIEWER_POSTS = {"/api/workflows/audit"}
@@ -254,6 +254,7 @@ def _migrate(db):
     deletes.ensure_tables(db)
     converts.ensure_tables(db)
     benchmarks.ensure_tables(db)
+    llm_config.ensure_tables(db)
     db.commit()
 
 class WorkflowAuditRequest(BaseModel):
@@ -421,7 +422,7 @@ def remove_agent(device: str, x_modelharbor_token: str | None = Header(default=N
             removed = db.execute(f"DELETE FROM models WHERE device IN ({placeholders})", sources).rowcount
             for table in ("selected_matches", "hash_jobs"):
                 db.execute(f"DELETE FROM {table} WHERE device IN ({placeholders})", sources)
-            for table in ("download_jobs", "delete_jobs", "convert_jobs"):
+            for table in ("download_jobs", "delete_jobs", "convert_jobs", "model_config_jobs"):
                 db.execute(f"DELETE FROM {table} WHERE agent=? OR device IN ({placeholders})", (device, *sources))
             db.execute("DELETE FROM agent_status WHERE device=?", (device,))
             db.execute("DELETE FROM agent_heartbeats WHERE device=?", (device,))
@@ -1287,6 +1288,61 @@ def finish_benchmark_endpoint(job_id: str, payload: BenchmarkResult, x_modelharb
             return benchmarks.finish(
                 db, job_id, payload.agent, payload.tokens_per_sec, payload.ttft_ms,
                 payload.prompt_tokens_per_sec, payload.output_tokens, payload.duration_ms, payload.error,
+            )
+
+
+class ModelConfigRequest(BaseModel):
+    device: str = Field(min_length=1, max_length=100)
+    path: str = Field(min_length=1, max_length=4096)
+    context_length: int | None = Field(default=None, ge=llm_config.MIN_CONTEXT, le=llm_config.MAX_CONTEXT)
+    thinking: str | None = Field(default=None, pattern=r"^(on|off|auto)$")
+
+
+class ModelConfigResult(BaseModel):
+    agent: str = Field(min_length=1, max_length=100)
+    error: str | None = Field(default=None, max_length=300)
+    applied_context_length: int | None = Field(default=None, ge=1, le=llm_config.MAX_CONTEXT)
+    applied_thinking: str | None = Field(default=None, pattern=r"^(on|off|auto)$")
+
+
+@app.post("/api/model-config", status_code=202)
+def create_model_config(payload: ModelConfigRequest, x_modelharbor_token: str | None = Header(default=None)):
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        with db:
+            return llm_config.create(db, payload.device, payload.path, payload.context_length, payload.thinking)
+
+
+@app.get("/api/model-config")
+def list_model_configs(device: str = "", path: str = "", x_modelharbor_token: str | None = Header(default=None)):
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        return {"jobs": llm_config.recent(db, device or None, path or None)}
+
+
+@app.get("/api/model-config/next")
+def next_model_config(agent: str, x_modelharbor_token: str | None = Header(default=None)):
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        with db:
+            return {"job": llm_config.claim(db, agent)}
+
+
+@app.get("/api/model-config/{job_id}")
+def get_model_config(job_id: str, x_modelharbor_token: str | None = Header(default=None)):
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        return llm_config.get(db, job_id)
+
+
+@app.post("/api/model-config/{job_id}/result")
+def finish_model_config(job_id: str, payload: ModelConfigResult, x_modelharbor_token: str | None = Header(default=None)):
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        with db:
+            return llm_config.finish(
+                db, job_id, payload.agent, payload.error,
+                payload.applied_context_length, payload.applied_thinking,
             )
 
 @app.post("/api/match-ignore")

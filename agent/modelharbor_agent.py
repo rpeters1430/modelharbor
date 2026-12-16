@@ -22,6 +22,7 @@ from hardware import detect as detect_hardware
 import download_worker
 import convert_worker
 import benchmark_worker
+import config_worker
 from status import NullReporter, Reporter, acquire_lock, release_lock
 
 LOG = logging.getLogger("modelharbor")
@@ -107,8 +108,11 @@ def run_once(cfg, token, dry_run=False, reporter=None, lock=None, config_path=DE
                         llamaswap.sync_config(cfg)
                     except (OSError, ValueError) as exc:
                         LOG.warning("Could not update llama-swap model files: %s", exc)
-                llamacpp = llamacpp_scan.add_statuses(llamacpp_scan.scan(Path(llama_dir), device + ":llamacpp"), session,
-                                                      cfg.get("llamacpp_url", llamacpp_scan.DEFAULT_URL))
+                llamacpp = llamacpp_scan.add_statuses(
+                    llamacpp_scan.scan(Path(llama_dir), device + ":llamacpp",
+                                       config_dir=cfg.get("llamaswap_config_dir"),
+                                       default_args=cfg.get("llamaswap_args")),
+                    session, cfg.get("llamacpp_url", llamacpp_scan.DEFAULT_URL))
             else:
                 LOG.warning("llama.cpp models folder missing; preserving previous inventory: %s", llama_dir)
         if cfg.get("hash_models", True) and not dry_run:
@@ -124,14 +128,14 @@ def run_once(cfg, token, dry_run=False, reporter=None, lock=None, config_path=DE
         ollama = None
         if cfg.get("ollama_enabled", True):
             try:
-                ollama = collect(session, cfg.get("ollama_url", "http://127.0.0.1:11434"), device + ":ollama")
+                ollama = collect(session, cfg.get("ollama_url", "http://127.0.0.1:11434"), device + ":ollama", include_meta=True)
             except (requests.RequestException, ValueError) as exc:
                 LOG.warning("Ollama unavailable; preserving previous inventory: %s", exc)
         lemonade = lemonade_info = None
         if cfg.get("lemonade_enabled", True):
             lemonade_url = cfg.get("lemonade_url", lemonade_scan.DEFAULT_URL)
             try:
-                lemonade = lemonade_scan.collect(session, lemonade_url, device + ":lemonade")
+                lemonade = lemonade_scan.collect(session, lemonade_url, device + ":lemonade", include_meta=True)
             except (requests.RequestException, ValueError) as exc:
                 LOG.warning("Lemonade unavailable; preserving previous inventory: %s", exc)
             if lemonade is not None:
@@ -290,6 +294,8 @@ def worker_lanes(cfg, token, config_path=DEFAULT_CONFIG):
             cfg.get("llamaserver_url", llamaserver_scan.DEFAULT_URL), cfg.get("llamaserver_enabled", False))))
     if cfg.get("downloads_enabled", True):
         control.append(("Cleanup", lambda s: download_worker.process_cleanup(s, server, token, agent, roots)))
+    if cfg.get("config_edits_enabled", True):
+        control.append(("Model config", lambda s: config_worker.process_one(s, server, token, agent, cfg)))
     lanes = {"scan": [("Scan request", scan_request)],
              "hashes": [("Hash job", lambda s: process_one(s, server, token, device, roots))]}
     if control:
