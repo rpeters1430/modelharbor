@@ -18,7 +18,7 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 [ -f "$CONFIG" ] || { echo "Create $CONFIG from agent/config.example.json first." >&2; exit 1; }
 if ! grep -q '^MODELHARBOR_AGENT_TOKEN=.\+' "$ENV_FILE" 2>/dev/null; then
-    echo "Put MODELHARBOR_AGENT_TOKEN=<the NAS token> in $ENV_FILE first (optionally HF_TOKEN and CIVITAI_API_TOKEN too)." >&2
+    echo "Put MODELHARBOR_AGENT_TOKEN=<the NAS token> in $ENV_FILE first (Hugging Face and Civitai tokens go in the dashboard's Tokens, not here)." >&2
     exit 1
 fi
 chmod 600 "$ENV_FILE"  # the token must not be readable by other users

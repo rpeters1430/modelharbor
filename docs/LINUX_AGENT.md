@@ -16,12 +16,11 @@ The same agent as on Windows ([Windows agent setup](WINDOWS_AGENT.md)). It runs 
    - `lemonade_enabled` and `lmstudio_enabled`: set each to `false` unless that server runs here.
 
    Leave `comfyui_models_dirs` empty to auto-detect it. The agent finds `~/ComfyUI/models` and any `~/<folder>/ComfyUI/models`, such as `~/AI/ComfyUI/models`. Otherwise list the full path of the `models` folder.
-3. Put the NAS token, and optionally your provider keys, in `~/.config/ModelHarbor/agent.env`. Never put them in `agent.json`:
+3. Put the NAS token in `~/.config/ModelHarbor/agent.env`. Never put it in `agent.json`:
    ```bash
    MODELHARBOR_AGENT_TOKEN=the-same-secret-as-the-nas
-   HF_TOKEN=hf_...            # optional: gated Hugging Face downloads
-   CIVITAI_API_TOKEN=...      # optional: Civitai downloads that need a login
    ```
+   Hugging Face and Civitai tokens don't go here: enter them once in the dashboard's **Tokens ⚙**, and the NAS sends them with each download. See [Where each token goes](TOKENS.md).
 4. Install and start the units with `bash agent/install-service.sh`. The script does four things:
    - It creates `agent/.venv` and installs `requests` into it.
    - It makes `agent.env` readable only by you.

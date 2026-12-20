@@ -38,8 +38,9 @@ CI (`.github/workflows/ci.yml`) uses Python 3.15. The Docker image (`backend/Doc
 - `MODELHARBOR_AGENT_TOKEN` is the agents' secret, and also the dashboard's unless `MODELHARBOR_DASHBOARD_TOKEN` is set. `MODELHARBOR_VIEWER_TOKEN` is an optional read-only token. Every `/api/*` route except `/api/health` checks the `X-ModelHarbor-Token` header with `authorize()` in `main.py`; the `check_token_role` middleware then limits the agent token to `AGENT_ROUTES` and the viewer to GETs. A new agent-facing route must be added to `AGENT_ROUTES`.
 - `MODELHARBOR_DB` is the SQLite path. Tests monkeypatch `main.DB` to a `tmp_path` file.
 - `MODELHARBOR_SQLITE_WAL=0` keeps SQLite's rollback journal instead of WAL (set once per process in `main._use_wal`), for a database on a network share.
-- `MODELHARBOR_CREDENTIAL_KEY` (32+ characters) encrypts the stored Civitai token (`civitai_credentials.py`). Without it, the credential routes return 503.
-- `MODELHARBOR_HF_TOKEN` (optional) is sent only with the Hugging Face file-listing request (`hf_repository._headers`): gated repositories hide their files' SHA-256 without it, and a download can't be queued without a hash.
+- **Download-site tokens (Hugging Face, Civitai) have one home: the dashboard's Tokens dialog** (`/api/settings/{provider}`, stored encrypted by `credentials.py`). The NAS uses the HF token for its own listings (`hf_repository.saved_token`, set by `main`) and `main._job_tokens` attaches the right token to each claimed download job (`civitai_token`, `hf_token`); the agent prefers the job's token over its own environment. Don't add a new place to set them. `docs/TOKENS.md` is the user-facing map and must stay in step.
+- `MODELHARBOR_CREDENTIAL_KEY` (optional, 32+ characters) encrypts those tokens. Without it, `credentials.cipher` creates `credential.key` next to the database on first use.
+- `MODELHARBOR_HF_TOKEN` (optional, older) is a fallback for the HF token when none is saved in the dashboard.
 - `MODELHARBOR_SOURCE_CHECKS=0` turns off the background thread that checks for upstream updates (`sources.start_worker`, started in the FastAPI lifespan). Tests use `TestClient(app)` without a context manager, so the lifespan and the worker never run in tests.
 
 ## Architecture

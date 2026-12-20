@@ -1,4 +1,5 @@
 import os
+import sqlite3
 os.environ["MODELHARBOR_AGENT_TOKEN"] = "test-token"
 from fastapi.testclient import TestClient
 from backend.app.main import app
@@ -258,7 +259,7 @@ def test_gated_huggingface_file_explains_the_missing_hash(tmp_path, monkeypatch)
     client, headers = TestClient(app), {"X-ModelHarbor-Token": "test-token"}
     r = client.post("/api/downloads/new", headers=headers, json={"agent": "pc", "provider": "huggingface",
         "repository": "ideogram-ai/Gated-Comfy", "remote_path": "vae/flux2-vae.safetensors", "folder": "vae"})
-    assert r.status_code == 422 and "MODELHARBOR_HF_TOKEN" in r.json()["detail"]
+    assert r.status_code == 422 and "Tokens" in r.json()["detail"]
 
 
 
@@ -334,3 +335,48 @@ def test_hardware_guide_endpoint_and_custom_spec_rating(tmp_path, monkeypatch):
     assert body["summary"]["max_llm_q4_vram_b"] >= 30
     assert any(t["level"] == "good" and "FLUX" in t["tier"] for t in body["comfyui"])
     assert any(t["level"] == "good" and "24B–32B" in t["tier"] for t in body["llm"])
+
+
+def test_hugging_face_token_saved_in_dashboard_is_used_everywhere(tmp_path, monkeypatch):
+    """One place: the token saved in Tokens reaches the NAS's own listings and the agent's download jobs."""
+    from backend.app import main, downloads, hf_repository
+    monkeypatch.setattr(main, "DB", tmp_path / "tokens.sqlite3")
+    monkeypatch.delenv("MODELHARBOR_CREDENTIAL_KEY", raising=False)
+    monkeypatch.delenv("MODELHARBOR_HF_TOKEN", raising=False)
+    client, headers = TestClient(app), {"X-ModelHarbor-Token": "test-token"}
+    assert client.get("/api/settings/huggingface", headers=headers).json()["configured"] is False
+    hf_repository._cache["stale"] = (0, {})
+    assert client.put("/api/settings/huggingface", headers=headers, json={"token": " hf_secret "}).json()["saved"]
+    assert not hf_repository._cache  # a listing made without the token is dropped
+    # No MODELHARBOR_CREDENTIAL_KEY: the NAS made its own key, next to the database, private to it.
+    key = tmp_path / "credential.key"
+    assert key.exists() and key.stat().st_mode & 0o077 == 0
+    assert b"hf_secret" not in (tmp_path / "tokens.sqlite3").read_bytes()
+    assert client.get("/api/settings/huggingface", headers=headers).json() == {
+        "configured": True, "saved": True, "from_environment": False}
+    assert hf_repository._headers()["Authorization"] == "Bearer hf_secret"
+    with sqlite3.connect(main.DB) as db:
+        db.execute("""INSERT INTO download_jobs (id,device,path,provider,url,file_name,expected_sha,size_bytes,state,
+            agent,created_at,updated_at) VALUES ('j1','pc:comfyui','','huggingface','https://huggingface.co/o/r/resolve/main/f.safetensors',
+            'f.safetensors','ab',1,'queued','pc',1,1)""")
+    job = client.get("/api/downloads/next", params={"agent": "pc"}, headers=headers).json()["job"]
+    assert job["hf_token"] == "hf_secret" and "civitai_token" not in job
+    assert client.delete("/api/settings/huggingface", headers=headers).json()["configured"] is False
+    assert "Authorization" not in hf_repository._headers()
+
+def test_unknown_token_provider_is_refused(tmp_path, monkeypatch):
+    from backend.app import main
+    monkeypatch.setattr(main, "DB", tmp_path / "tokens.sqlite3")
+    client, headers = TestClient(app), {"X-ModelHarbor-Token": "test-token"}
+    assert client.put("/api/settings/github", headers=headers, json={"token": "x"}).status_code == 404
+
+def test_environment_hugging_face_token_still_works_and_is_reported(tmp_path, monkeypatch):
+    from backend.app import main, hf_repository
+    monkeypatch.setattr(main, "DB", tmp_path / "tokens.sqlite3")
+    monkeypatch.setenv("MODELHARBOR_HF_TOKEN", "hf_env")
+    client, headers = TestClient(app), {"X-ModelHarbor-Token": "test-token"}
+    assert client.get("/api/settings/huggingface", headers=headers).json() == {
+        "configured": True, "saved": False, "from_environment": True}
+    assert hf_repository._headers()["Authorization"] == "Bearer hf_env"
+    client.put("/api/settings/huggingface", headers=headers, json={"token": "hf_saved"})
+    assert hf_repository._headers()["Authorization"] == "Bearer hf_saved"  # the dashboard's token wins

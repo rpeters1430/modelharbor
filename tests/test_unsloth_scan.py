@@ -175,3 +175,17 @@ def test_projector_alone_is_a_scoped_download_of_that_file():
                               'transport_mode': 'auto'}]
     assert session.status_params == [{'repo_id': 'owner/m', 'gguf_variant': '@mmproj-F16.gguf'}]
     assert reported == [(0, '4'), (9, '4')]
+
+
+def test_download_sends_the_hf_token_from_the_job(monkeypatch):
+    """The token from the dashboard's Tokens rides with the job, so the PC needs no UNSLOTH_HF_TOKEN."""
+    monkeypatch.delenv('UNSLOTH_HF_TOKEN', raising=False)
+    sent = []
+    class Recording(RunningThen):
+        def get(self, url, **kwargs):
+            sent.append(kwargs.get('headers'))
+            return super().get(url, **kwargs)
+    session = Recording([{'state': 'running', 'generation': 3}, {'state': 'complete', 'generation': 3}], progress=40)
+    unsloth_scan.download(session, 'http://localhost:8888', 'owner/m', 'm-Q4_K_M.gguf', lambda done, ref: None,
+                          generation='3', sleep=lambda s: None, hf_token='hf_from_nas')
+    assert sent and all(h.get('X-Unsloth-HF-Token') == 'hf_from_nas' for h in sent)

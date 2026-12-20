@@ -11,7 +11,7 @@ ModelHarbor's PC agent can connect to Unsloth Desktop or Studio to inventory cac
 
 Set `UNSLOTH_API_KEY` in the agent's environment and restart the agent. Do not put the key in the configuration. On Linux, add it to `~/.config/ModelHarbor/agent.env`; on Windows, set it as a user environment variable before installing the scheduled task. For a remote server, configure its LAN access and use an encrypted connection. The Unsloth server must remain reachable by the agent.
 
-Gated Hugging Face repositories need a Hugging Face token. Unsloth does not lend its own stored token to API-key callers, so set `UNSLOTH_HF_TOKEN` in the agent's environment as well; the agent sends it to Unsloth in the `X-Unsloth-HF-Token` header.
+Gated Hugging Face repositories need a Hugging Face token. Unsloth does not lend its own stored token to API-key callers, so the agent sends the token from the dashboard's **Tokens ⚙** to Unsloth with each download, in the `X-Unsloth-HF-Token` header. `UNSLOTH_HF_TOKEN` in the agent's environment still works when no token is saved there.
 
 On the next scan, cached GGUF and other cached repositories appear under the Unsloth device. Partly downloaded repositories are left out until they finish, and an entry Unsloth reports in an unexpected form is skipped and logged rather than hiding the whole list. If the server is unavailable, the previous inventory is preserved and hidden until it reconnects.
 

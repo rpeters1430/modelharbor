@@ -19,13 +19,14 @@ def api_root(base_url):
     return base_url.rstrip('/')
 
 
-def auth_headers():
+def auth_headers(hf_token=None):
     headers = {}
     key = os.environ.get('UNSLOTH_API_KEY', '')
     if key:
         headers['Authorization'] = 'Bearer ' + key
-    # API-key callers get no fallback to Unsloth's own Hugging Face token, so gated repos need one sent here.
-    hf_token = os.environ.get('UNSLOTH_HF_TOKEN', '')
+    # API-key callers get no fallback to Unsloth's own Hugging Face token, so gated repos need one sent here:
+    # the one from the dashboard's Tokens comes with a download job; UNSLOTH_HF_TOKEN is the older way.
+    hf_token = hf_token or os.environ.get('UNSLOTH_HF_TOKEN', '')
     if hf_token:
         headers['X-Unsloth-HF-Token'] = hf_token
     return headers
@@ -84,10 +85,10 @@ def delete_cached(session, base_url, meta):
         raise ValueError('Unsloth did not confirm deletion')
 
 
-def _downloaded_bytes(session, base, repo, variant, expected_bytes):
+def _downloaded_bytes(session, base, repo, variant, expected_bytes, headers=None):
     """Bytes on disk so far, or None when Unsloth cannot say (progress is best effort)."""
     try:
-        response = session.get(base + '/api/hub/gguf-download-progress', headers=auth_headers(),
+        response = session.get(base + '/api/hub/gguf-download-progress', headers=headers or auth_headers(),
                                params={'repo_id': repo, 'variant': variant, 'expected_bytes': expected_bytes or 0}, timeout=30)
         response.raise_for_status()
         data = response.json()
@@ -98,19 +99,21 @@ def _downloaded_bytes(session, base, repo, variant, expected_bytes):
     return max(0, done) if done is not None else None
 
 
-def download(session, base_url, repo, remote_path, report_progress, generation=None, expected_bytes=None, sleep=time.sleep):
+def download(session, base_url, repo, remote_path, report_progress, generation=None, expected_bytes=None, sleep=time.sleep,
+             hf_token=None):
     if not _valid_repo(repo):
         raise ValueError('Invalid Unsloth repository identifier')
     if not isinstance(remote_path, str) or not remote_path.lower().endswith('.gguf'):
         raise ValueError('Unsloth download requires a GGUF file')
     base = api_root(base_url)
+    headers = auth_headers(hf_token)
     if is_projector(remote_path):
         # A projector is no variant of its own: Unsloth fetches it with every model variant, and a
         # scoped download fetches exactly this file. The scope rides the variant slot as "@<scope>".
         scope = PurePosixPath(remote_path).name
         body = {'repo_id': repo, 'scope_id': scope, 'files': [remote_path], 'transport_mode': 'auto'}
-        return _start_and_wait(session, base, repo, '@' + scope, body, report_progress, generation, expected_bytes, sleep)
-    response = session.get(base + '/api/models/gguf-variants', headers=auth_headers(),
+        return _start_and_wait(session, base, repo, '@' + scope, body, report_progress, generation, expected_bytes, sleep, headers)
+    response = session.get(base + '/api/models/gguf-variants', headers=headers,
                            params={'repo_id': repo}, timeout=60)
     response.raise_for_status()
     data = response.json()
@@ -130,7 +133,7 @@ def download(session, base_url, repo, remote_path, report_progress, generation=N
     if isinstance(total, int) and not isinstance(total, bool) and total > 0:
         expected_bytes = total
     body = {'repo_id': repo, 'gguf_variant': variant, 'transport_mode': 'auto'}
-    return _start_and_wait(session, base, repo, variant, body, report_progress, generation, expected_bytes, sleep)
+    return _start_and_wait(session, base, repo, variant, body, report_progress, generation, expected_bytes, sleep, headers)
 
 
 def is_projector(remote_path):
@@ -139,9 +142,10 @@ def is_projector(remote_path):
     return 'mmproj' in name.stem.lower() and not SPLIT.search(name.stem)
 
 
-def _start_and_wait(session, base, repo, variant, body, report_progress, generation, expected_bytes, sleep):
+def _start_and_wait(session, base, repo, variant, body, report_progress, generation, expected_bytes, sleep, headers=None):
+    headers = headers or auth_headers()
     if generation is None:
-        response = session.post(base + '/api/hub/download', headers=auth_headers(), json=body, timeout=60)
+        response = session.post(base + '/api/hub/download', headers=headers, json=body, timeout=60)
         response.raise_for_status()
         status = response.json()
         if not isinstance(status, dict) or (status.get('accepted') is False and status.get('attached') is not True):
@@ -154,7 +158,7 @@ def _start_and_wait(session, base, repo, variant, body, report_progress, generat
         generation = int(generation)
     last_done = 0
     while True:
-        response = session.get(base + '/api/hub/download-status', headers=auth_headers(),
+        response = session.get(base + '/api/hub/download-status', headers=headers,
                                params={'repo_id': repo, 'gguf_variant': variant}, timeout=60)
         response.raise_for_status()
         status = response.json()
@@ -169,7 +173,7 @@ def _start_and_wait(session, base, repo, variant, body, report_progress, generat
             reason = status.get('error')
             detail = reason.strip()[:200] if isinstance(reason, str) and reason.strip() else 'state ' + str(state)
             raise ValueError('Unsloth download stopped: ' + detail)
-        done = _downloaded_bytes(session, base, repo, variant, expected_bytes)
+        done = _downloaded_bytes(session, base, repo, variant, expected_bytes, headers)
         if done is not None:
             last_done = max(last_done, done)
         report_progress(last_done, str(generation))

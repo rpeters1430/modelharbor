@@ -13,17 +13,24 @@ function saveToken(value, remember) {
  if (value) store(remember ? "localStorage" : "sessionStorage", s => s.setItem("modelharbor_token", value));
 }
 let view = "overview";
-$("civitai-settings").onclick=async()=>{
- $("civitai-settings-dialog").showModal();$("civitai-token-input").value="";
- try{const x=await apiRequest("/api/settings/civitai");$("civitai-token-status").textContent=x.configured?"Token configured":"No token configured";}catch(e){$("civitai-token-status").textContent=e.message;}
+const TOKEN_SITES=["huggingface","civitai"];
+const tokenStatus=(site,text)=>{$(site+"-token-status").textContent=text;};
+async function loadTokenStatus(site){
+ try{const x=await apiRequest("/api/settings/"+site);tokenStatus(site,x.saved?"Token saved":x.from_environment?"Using MODELHARBOR_HF_TOKEN from the NAS's environment. Save a token here to replace it.":"No token saved");}catch(e){tokenStatus(site,e.message);}
+}
+$("token-settings").onclick=()=>{
+ $("token-settings-dialog").showModal();
+ for(const site of TOKEN_SITES){$(site+"-token-input").value="";loadTokenStatus(site);}
 };
-$("civitai-token-close").onclick=()=>$("civitai-settings-dialog").close();
-$("civitai-token-save").onclick=async()=>{
- const value=$("civitai-token-input").value.trim();if(!value){$("civitai-token-status").textContent="Enter a token first";return;}
- try{await apiRequest("/api/settings/civitai","PUT",{token:value});$("civitai-token-input").value="";$("civitai-token-status").textContent="Token saved";}catch(e){$("civitai-token-status").textContent=e.message;}
-};
-$("civitai-token-remove").onclick=async()=>{try{await apiRequest("/api/settings/civitai","DELETE");$("civitai-token-status").textContent="Token removed";}catch(e){$("civitai-token-status").textContent=e.message;}};
-$("civitai-token-test").onclick=async()=>{try{const x=await apiRequest("/api/settings/civitai/test","POST");$("civitai-token-status").textContent=x.note;}catch(e){$("civitai-token-status").textContent=e.message;}};
+$("token-settings-close").onclick=()=>$("token-settings-dialog").close();
+for(const site of TOKEN_SITES){
+ $(site+"-token-save").onclick=async()=>{
+  const value=$(site+"-token-input").value.trim();if(!value){tokenStatus(site,"Enter a token first");return;}
+  try{await apiRequest("/api/settings/"+site,"PUT",{token:value});$(site+"-token-input").value="";tokenStatus(site,"Token saved");}catch(e){tokenStatus(site,e.message);}
+ };
+ $(site+"-token-remove").onclick=async()=>{try{await apiRequest("/api/settings/"+site,"DELETE");tokenStatus(site,"Token removed");}catch(e){tokenStatus(site,e.message);}};
+ $(site+"-token-test").onclick=async()=>{tokenStatus(site,"Testing…");try{const x=await apiRequest("/api/settings/"+site+"/test","POST");tokenStatus(site,x.note);}catch(e){tokenStatus(site,e.message);}};
+}
 
 $("workflow-check").onclick=async()=>{
  const file=$("workflow-file").files[0],target=$("workflow-results");
