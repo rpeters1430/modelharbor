@@ -105,11 +105,26 @@ def test_agent_downloads_next_to_old_file(tmp_path, monkeypatch):
     assert (tmp_path / "cool.safetensors").read_bytes() == b"old"  # old version kept
     assert session.calls[0][1] == {"Authorization": "Bearer key"}
 
+def test_agent_uses_the_token_that_comes_with_the_job(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_TOKEN", "from-pc")
+    job = {**agent_job(tmp_path, b"w"), "url": "https://huggingface.co/o/r/resolve/main/cool_v2.safetensors",
+           "hf_token": "from-nas"}
+    session = FakeSession(FakeResponse(b"w"))
+    download_file(session, job, [str(tmp_path)], lambda done: None)
+    assert session.calls[0][1] == {"Authorization": "Bearer from-nas"}
+
+def test_agent_falls_back_to_its_own_hf_token(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_TOKEN", "from-pc")
+    job = {**agent_job(tmp_path, b"w"), "url": "https://huggingface.co/o/r/resolve/main/cool_v2.safetensors"}
+    session = FakeSession(FakeResponse(b"w"))
+    download_file(session, job, [str(tmp_path)], lambda done: None)
+    assert session.calls[0][1] == {"Authorization": "Bearer from-pc"}
+
 def test_agent_rejects_bad_downloads_and_leaves_nothing(tmp_path):
     job = agent_job(tmp_path, b"expected")
     with pytest.raises(ValueError, match="hash did not match"):
         download_file(FakeSession(FakeResponse(b"tampered")), job, [str(tmp_path)], lambda d: None)
-    with pytest.raises(ValueError, match="CIVITAI_API_TOKEN"):
+    with pytest.raises(ValueError, match="Civitai token in the dashboard's Tokens"):
         download_file(FakeSession(FakeResponse(b"<html>", content_type="text/html")), job, [str(tmp_path)], lambda d: None)
     with pytest.raises(ValueError, match="host is not allowed"):
         download_file(FakeSession(FakeResponse(b"x")), {**job, "url": "https://evil.example/x"}, [str(tmp_path)], lambda d: None)

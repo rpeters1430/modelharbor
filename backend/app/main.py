@@ -19,7 +19,7 @@ from .hf_repository import list_model_files, validate_repo
 from .hf_inspect import inspect_huggingface, recommend_primary
 from .suggest_matches import suggest_matches, link_huggingface
 from . import gguf_meta
-from . import benchmarks, browse, converts, deletes, downloads, fit, civitai_credentials, llamaserver, llm_config, workflow_audit
+from . import benchmarks, browse, converts, deletes, downloads, fit, credentials, hf_repository, llamaserver, llm_config, workflow_audit
 from .sources import CIVITAI_HOSTS, _civitai_model, _file_sha, fetch
 from .sources import annotate, ignore_key, civitai_check, civitai_link, civitai_unlink, civitai_versions, ensure_tables as ensure_source_tables, start_worker
 from .hash_matches import ensure_tables, queue_job, claim_job, finish_job, get_job, select_match, selected_for_inventory
@@ -250,7 +250,7 @@ def _migrate(db):
     ensure_tables(db)
     ensure_source_tables(db)
     downloads.ensure_tables(db)
-    civitai_credentials.ensure_tables(db)
+    credentials.ensure_tables(db)
     deletes.ensure_tables(db)
     converts.ensure_tables(db)
     benchmarks.ensure_tables(db)
@@ -677,51 +677,90 @@ def list_downloads(x_modelharbor_token: str | None = Header(default=None)):
         return downloads.recent(db)
 
 
-class CivitaiTokenInput(BaseModel):
+class ProviderTokenInput(BaseModel):
     token: str = Field(min_length=1, max_length=512)
 
-@app.get("/api/settings/civitai")
-def civitai_token_status(x_modelharbor_token: str | None = Header(default=None)):
+# The one place for the download sites' tokens: the dashboard's Tokens dialog. The NAS keeps them encrypted,
+# uses the Hugging Face token for its own file listings, and hands each job's token to the PC's agent.
+TOKEN_TESTS = {
+    "civitai": ("https://civitai.com/api/v1/models?limit=1", "Civitai"),
+    "huggingface": ("https://huggingface.co/api/whoami-v2", "Hugging Face"),
+}
+
+@app.get("/api/settings/{provider}")
+def provider_token_status(provider: str, x_modelharbor_token: str | None = Header(default=None)):
     authorize(x_modelharbor_token)
     with closing(connect()) as db:
-        return {"configured": civitai_credentials.configured(db)}
+        saved = credentials.configured(db, provider)
+    from_env = provider == "huggingface" and bool(os.environ.get("MODELHARBOR_HF_TOKEN", "").strip())
+    return {"configured": saved or from_env, "saved": saved, "from_environment": from_env and not saved}
 
-@app.put("/api/settings/civitai")
-def civitai_token_save(payload: CivitaiTokenInput, x_modelharbor_token: str | None = Header(default=None)):
+@app.put("/api/settings/{provider}")
+def provider_token_save(provider: str, payload: ProviderTokenInput, x_modelharbor_token: str | None = Header(default=None)):
     authorize(x_modelharbor_token)
     with closing(connect()) as db:
         with db:
-            civitai_credentials.set_token(db, payload.token)
-    return {"configured": True}
+            credentials.set_token(db, payload.token, provider)
+    hf_repository.clear_cache()
+    return {"configured": True, "saved": True}
 
-@app.delete("/api/settings/civitai")
-def civitai_token_remove(x_modelharbor_token: str | None = Header(default=None)):
+@app.delete("/api/settings/{provider}")
+def provider_token_remove(provider: str, x_modelharbor_token: str | None = Header(default=None)):
     authorize(x_modelharbor_token)
     with closing(connect()) as db:
         with db:
-            civitai_credentials.delete_token(db)
-    return {"configured": False}
+            credentials.delete_token(db, provider)
+    hf_repository.clear_cache()
+    return {"configured": False, "saved": False}
 
-@app.post("/api/settings/civitai/test")
-def civitai_token_test(x_modelharbor_token: str | None = Header(default=None)):
+@app.post("/api/settings/{provider}/test")
+def provider_token_test(provider: str, x_modelharbor_token: str | None = Header(default=None)):
     authorize(x_modelharbor_token)
     with closing(connect()) as db:
-        secret = civitai_credentials.get_token(db)
+        secret = credentials.get_token(db, provider)
+    if not secret and provider == "huggingface":
+        secret = os.environ.get("MODELHARBOR_HF_TOKEN", "").strip() or None
+    url, site = TOKEN_TESTS[provider]
     if not secret:
-        raise HTTPException(409, "No Civitai token configured")
+        raise HTTPException(409, f"No {site} token saved")
     import urllib.request
     import urllib.error
     try:
-        req = urllib.request.Request("https://civitai.com/api/v1/models?limit=1",
-            headers={"Authorization": "Bearer " + secret, "User-Agent": "ModelHarbor/1.0"})
+        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + secret, "User-Agent": "ModelHarbor/1.0"})
         with urllib.request.urlopen(req, timeout=12) as response:
             if response.status != 200:
-                raise HTTPException(502, "Civitai test failed")
+                raise HTTPException(502, f"{site} test failed")
+            body = response.read(200_000)
     except urllib.error.HTTPError as exc:
-        raise HTTPException(400, "Civitai rejected the request") from exc
+        raise HTTPException(400, f"{site} rejected the token") from exc
     except urllib.error.URLError as exc:
-        raise HTTPException(503, "Civitai is unreachable") from exc
+        raise HTTPException(503, f"{site} is unreachable") from exc
+    if provider == "huggingface":
+        try:
+            name = json.loads(body).get("name")
+        except (ValueError, AttributeError):
+            name = None
+        return {"reachable": True, "note": f"Token works (account: {name}). Gated models also need you to accept "
+                                           "their licence on huggingface.co." if name else "Token works"}
     return {"reachable": True, "note": "API reachable; download permissions may differ"}
+
+def _saved_hf_token():
+    try:
+        with closing(connect()) as db:
+            return credentials.get_token(db, "huggingface")
+    except (HTTPException, sqlite3.Error, OSError):
+        return None
+
+hf_repository.saved_token = _saved_hf_token
+
+def _job_tokens(db, job):
+    """The token the PC's agent needs for this download, from the dashboard's Tokens dialog."""
+    url = job.get("url") or ""
+    if job["provider"] == "civitai":
+        job["civitai_token"] = credentials.get_token(db, "civitai")
+    elif job["provider"] == "unsloth" or url.startswith("https://huggingface.co/"):
+        job["hf_token"] = credentials.get_token(db, "huggingface") or os.environ.get("MODELHARBOR_HF_TOKEN", "").strip() or None
+    return job
 
 @app.get("/api/downloads/next")
 def next_download(agent: str, x_modelharbor_token: str | None = Header(default=None)):
@@ -729,9 +768,7 @@ def next_download(agent: str, x_modelharbor_token: str | None = Header(default=N
     with closing(connect()) as db:
         with db:
             job = downloads.claim(db, agent)
-            if job and job["provider"] == "civitai":
-                job["civitai_token"] = civitai_credentials.get_token(db)
-            return {"job": job}
+            return {"job": job and _job_tokens(db, job)}
 
 @app.post("/api/downloads/{job_id}/progress")
 def download_progress(job_id: str, payload: DownloadProgress, x_modelharbor_token: str | None = Header(default=None)):
@@ -1029,7 +1066,8 @@ def new_download(payload: NewDownload, x_modelharbor_token: str | None = Header(
             raise HTTPException(404, "File not found in that repository")
         if not item.get("sha256") and item.get("sha256_hidden"):
             raise HTTPException(422, "This is a gated repository: Hugging Face hides its files' SHA-256 unless asked with "
-                                     "a token whose account accepted the licence. Set MODELHARBOR_HF_TOKEN on the NAS.")
+                                     "a token whose account accepted the licence. Add your Hugging Face token in the dashboard's "
+                                     "Tokens (top right), and accept the licence on huggingface.co.")
         args = ("https://huggingface.co/" + quote(repo, safe="/") + "/resolve/main/" + quote(item["path"], safe="/"),
                 item["name"], item["sha256"], item["size_bytes"], payload.folder or "loras", f"huggingface:{repo}/{item['path']}")
         bm = payload.base_model or (payload.folder.partition("/")[2] if payload.folder and "/" in payload.folder else None)

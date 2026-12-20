@@ -248,7 +248,8 @@ def download(session, base_url, model, report_progress, resuming=False, expected
             missing_since = now if missing_since is None else missing_since
             if now - missing_since > MISSING_GRACE:
                 raise ValueError("llama-server dropped the download; check its log "
-                                 "(a gated repository needs HF_TOKEN on the server)")
+                                 "(a gated repository needs HF_TOKEN in llama-server's own environment: "
+                                 "its download API takes no token, so the dashboard's Tokens can't reach it)")
             continue
         missing_since = None
         state = _status(item)

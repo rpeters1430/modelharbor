@@ -18,7 +18,7 @@ Hugging Face search results also offer **Browse repository files**.
 
 - Local comparisons currently use filename and file size only. They are **candidate matches, not verified installed models**.
 - Remote SHA-256 may be exposed, but local hashes are not yet stored or computed; no exact match can be claimed.
-- Only public, accessible repositories work without credentials. A gated repository's files are listed, but Hugging Face hides their SHA-256 until `MODELHARBOR_HF_TOKEN` is set on the NAS (see [Sources and updates](SOURCES_AND_UPDATES.md)); private repositories need it too.
+- Only public, accessible repositories work without credentials. A gated repository's files are listed, but Hugging Face hides their SHA-256 until you add a Hugging Face token in the dashboard's **Tokens ⚙** (see [Where each token goes](TOKENS.md)); private repositories need it too.
 - Listings are capped at 10 pages / 9,000 entries to protect a small NAS. A partial listing is explicitly labeled; narrow searches inside a partial listing may miss files.
 - Files are displayed from a **read-only metadata request**; no model binaries are downloaded, moved, or changed.
 - For Hugging Face model repositories only; datasets and Spaces are outside this initial scope.

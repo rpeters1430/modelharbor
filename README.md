@@ -38,8 +38,6 @@ services:
       # Optional, recommended: see "Tokens" below.
       MODELHARBOR_DASHBOARD_TOKEN: ${MODELHARBOR_DASHBOARD_TOKEN:-}
       MODELHARBOR_VIEWER_TOKEN: ${MODELHARBOR_VIEWER_TOKEN:-}
-      # Optional: only for downloads from gated Hugging Face repositories (see docs/SOURCES_AND_UPDATES.md).
-      MODELHARBOR_HF_TOKEN: ${MODELHARBOR_HF_TOKEN:-}
     volumes:
       - modelharbor_data:/data
     security_opt:
@@ -90,10 +88,12 @@ In **Dockhand**, use its pull/redeploy functionality on the ModelHarbor stack. I
 | Variable | Who uses it | What it can do |
 | --- | --- | --- |
 | `MODELHARBOR_AGENT_TOKEN` (required) | The PCs' agents | Report inventory and status, claim and finish jobs. With no dashboard token set, it is also the dashboard's token, as in earlier versions. |
-| `MODELHARBOR_DASHBOARD_TOKEN` (optional) | You, in the dashboard | Everything in the dashboard. Once set, the agent token no longer opens the dashboard, and this token can't pose as an agent (send a fake inventory, or claim jobs and the Civitai key they carry). |
+| `MODELHARBOR_DASHBOARD_TOKEN` (optional) | You, in the dashboard | Everything in the dashboard. Once set, the agent token no longer opens the dashboard, and this token can't pose as an agent (send a fake inventory, or claim jobs and the download tokens they carry). |
 | `MODELHARBOR_VIEWER_TOKEN` (optional) | Anyone who should only look | Browse the inventory, sources and jobs. Downloads, deletes, links and settings are refused, and the header shows **read-only**. |
 
 Generate each with `openssl rand -hex 32` and keep them different. Setting a dashboard token needs no change on the PCs; enter the new token in the dashboard's ⚙.
+
+**Hugging Face and Civitai tokens don't go here.** Enter them once in the dashboard's **Tokens ⚙** (top right); the NAS hands them to the PCs with each download. See [Where each token goes](docs/TOKENS.md).
 
 ### Database
 

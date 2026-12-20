@@ -27,18 +27,27 @@ PROGRESS_SECONDS = 15
 NEW_FOLDERS = {"checkpoints", "loras", "embeddings", "vae", "controlnet", "upscale_models",
                "text_encoders", "diffusion_models"}
 
-def auth_headers(host):
-    # Keys live in the agent's environment, never in the NAS database or config files.
-    name = "CIVITAI_API_TOKEN" if host.startswith("civitai.") else "HF_TOKEN" if host == "huggingface.co" else None
-    token = name and os.environ.get(name)
+def auth_headers(host, job=None):
+    """The token for this site. It comes with the job, from the dashboard's Tokens dialog; the agent's own
+    CIVITAI_API_TOKEN and HF_TOKEN are the older way to set it and are used only when the job has none."""
+    job = job or {}
+    if host.startswith("civitai."):
+        token = job.get("civitai_token") or os.environ.get("CIVITAI_API_TOKEN")
+    elif host == "huggingface.co":
+        token = job.get("hf_token") or os.environ.get("HF_TOKEN")
+    else:
+        token = None
     return {"Authorization": "Bearer " + token} if token else {}
 
 def explain(status, host):
     if status in (401, 403):
         if "modelscope" in host:
             return f"{host} refused the download (HTTP {status}); the model may need you to accept its license on the site"
-        name = "CIVITAI_API_TOKEN" if host.startswith("civitai.") else "HF_TOKEN"
-        return f"{host} refused the download (HTTP {status}); set {name} in the agent's environment"
+        if host.startswith("civitai."):
+            return (f"{host} refused the download (HTTP {status}); add your Civitai token in the dashboard's Tokens "
+                    "(top right)")
+        return (f"{host} refused the download (HTTP {status}); add your Hugging Face token in the dashboard's Tokens "
+                "(top right), and accept the model's licence on huggingface.co")
     return f"{host} returned HTTP {status}"
 
 def existing_folder(root, parent, family):
@@ -86,7 +95,7 @@ def download_file(session, job, roots, report_progress, directory=None):
         raise ValueError("Not enough free disk space")
     digest, done, last = hashlib.sha256(), 0, time.monotonic()
     # requests drops the Authorization header when a redirect leaves the original host (CDN links).
-    with session.get(job["url"], headers=({"Authorization": "Bearer " + job["civitai_token"]} if url.hostname.startswith("civitai.") and job.get("civitai_token") else auth_headers(url.hostname)), stream=True, timeout=(30, 300)) as response:
+    with session.get(job["url"], headers=auth_headers(url.hostname, job), stream=True, timeout=(30, 300)) as response:
         if response.status_code != 200:
             raise ValueError(explain(response.status_code, url.hostname))
         if "text/html" in response.headers.get("Content-Type", ""):
@@ -358,7 +367,8 @@ def process_one(session, server, token, agent, roots, ollama_url, lemonade_url=L
             if not unsloth_enabled:
                 raise ValueError("Unsloth is disabled in the agent configuration")
             unsloth_scan.download(session, unsloth_url, job["url"], job["file_name"], report_progress,
-                                  job.get("runtime_job_id"), expected_bytes=job.get("size_bytes"))
+                                  job.get("runtime_job_id"), expected_bytes=job.get("size_bytes"),
+                                  hf_token=job.get("hf_token"))
             result["result_path"] = "unsloth://" + job["url"]
         elif job["provider"] in ("lmstudio-load", "lmstudio-unload"):
             result["sha256"], result["result_path"] = run_lmstudio_action(session, lmstudio_url, job)

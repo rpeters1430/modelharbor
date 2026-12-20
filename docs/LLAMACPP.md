@@ -113,7 +113,7 @@ Restart the agent's background task. Both setups can be used together; models al
 | **Load / Unload** | As below, on the server. |
 | **Delete** | Removes the model from the server's download cache; a loaded model is stopped first. Models from a folder or preset can't be deleted through llama-server. The cache can be shared with other apps on that PC. |
 
-llama-server picks the file itself from the quant, so a file is offered only when its quant names exactly one model in the repository. llama-server does its own download checks; ModelHarbor does not verify the SHA-256. A gated repository needs `HF_TOKEN` in **llama-server's** environment, not the agent's.
+llama-server picks the file itself from the quant, so a file is offered only when its quant names exactly one model in the repository. llama-server does its own download checks; ModelHarbor does not verify the SHA-256. A gated repository needs `HF_TOKEN` in **llama-server's own** environment: its download API takes no token, so the one in the dashboard's Tokens can't reach it (see [Where each token goes](TOKENS.md)).
 
 ## Best models for llama.cpp
 

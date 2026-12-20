@@ -29,18 +29,9 @@ Open a model with **⬆ Update** in the dashboard and press **Download update**.
 - A file linked by hand to different contents (your own conversion, say) is **not** deleted automatically, because the update is in the original format. **Delete old version** appears for it instead, and also after an automatic delete that failed; nothing is deleted until you confirm.
 - Ollama needs no cleanup, because a pull replaces the old build.
 
-### API keys (only on the PC)
+### Download tokens
 
-Some downloads require an account. Keys stay on the PC and are never sent to the NAS. On Linux, put them in `~/.config/ModelHarbor/agent.env` (see [Linux agent setup](LINUX_AGENT.md)). On Windows, store them in your **user** environment, like the ModelHarbor token:
-
-```powershell
-[Environment]::SetEnvironmentVariable("CIVITAI_API_TOKEN", "your-civitai-key", "User")  # civitai.com > Account settings > API Keys
-[Environment]::SetEnvironmentVariable("HF_TOKEN", "hf_...", "User")                     # only for gated or private repos
-```
-
-Then restart the worker so it picks them up: `Stop-ScheduledTask "ModelHarbor Hash Worker"; Start-ScheduledTask "ModelHarbor Hash Worker"`. Hugging Face uses tokens, not browser cookies.
-
-**Gated Hugging Face repositories also need a token on the NAS.** Hugging Face lists a gated repository's files to anyone, but hides each file's SHA-256 (`****`) unless the request comes from an account that accepted the licence. Without that hash the NAS refuses to queue the download ("This is a gated repository…"). Set `MODELHARBOR_HF_TOKEN` on the ModelHarbor container to a read-only token from that account; the NAS uses it only for the read-only file listing, never to download. This is the one exception to keys staying on the PC, so leave it unset if you don't use gated repositories.
+Some downloads need an account: gated or private Hugging Face models, and some Civitai models. Enter the tokens once, in the dashboard's **Tokens ⚙** (top right). The NAS keeps them encrypted, uses the Hugging Face token to read gated files' SHA-256, and sends the PC's agent the right token with each download. Nothing needs setting on the PCs. See [Where each token goes](TOKENS.md), including the LLM servers that need their own token.
 
 Set `"downloads_enabled": false` in `agent.json` to turn downloads off on that PC.
 

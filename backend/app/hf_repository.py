@@ -23,11 +23,22 @@ def validate_repo(repo):
         raise HTTPException(422, "Expected an owner/repository name")
     return repo
 
+def _no_saved_token():
+    return None
+
+# Set by main to read the token saved in the dashboard's Tokens dialog.
+saved_token = _no_saved_token
+
+def clear_cache():
+    """A listing made without a token hides gated hashes: drop it once a token is saved or removed."""
+    _cache.clear()
+
 def _headers():
     headers = {"Accept": "application/json", "User-Agent": "ModelHarbor/0.3 (read-only Hugging Face metadata)"}
     # Optional: a gated repository lists its files to anyone, but hides their SHA-256 ("****") unless the
     # request comes from an account that accepted the licence. Without a hash the NAS can't queue a download.
-    token = os.environ.get("MODELHARBOR_HF_TOKEN", "").strip()
+    # The dashboard's saved token wins; MODELHARBOR_HF_TOKEN is the older way to set it.
+    token = (saved_token() or os.environ.get("MODELHARBOR_HF_TOKEN", "")).strip()
     if token:
         headers["Authorization"] = "Bearer " + token
     return headers

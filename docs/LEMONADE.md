@@ -38,7 +38,7 @@ Models are registered under a name like `user.unsloth-Qwen3-8B-Q4_K_M`. That's t
 
 If the model downloads but can't be loaded (for example, not enough memory), the job shows as failed with Lemonade's message. The model stays downloaded, and you can load it from Lemonade itself.
 
-Limitations match the Ollama import: only single-file GGUF models are offered (no `mmproj` projectors or split shards), and repositories with duplicate filenames in different folders are rejected. For gated or private repositories, give Lemonade its own Hugging Face token (`HF_TOKEN` in the environment Lemonade runs in).
+Limitations match the Ollama import: only single-file GGUF models are offered (no `mmproj` projectors or split shards), and repositories with duplicate filenames in different folders are rejected. For gated or private repositories, give Lemonade its own Hugging Face token (`HF_TOKEN` in the environment Lemonade runs in): Lemonade downloads the model itself, so the token in the dashboard's Tokens can't reach it (see [Where each token goes](TOKENS.md)).
 
 When Lemonade listens on your network, start it with an API key so other devices can't use it.
 
