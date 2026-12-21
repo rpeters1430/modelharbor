@@ -194,9 +194,10 @@ def _patch_inventory_meta(db, device, path, runtime, context_length, thinking):
             meta["configured_context_length"] = context_length
         elif runtime == "lmstudio":
             instances = meta.get("loaded_instances")
+            # The agent reloads the model with the new context (or loads it): every instance now uses it.
             if isinstance(instances, list) and instances:
                 meta["loaded_instances"] = [{**inst, "context_length": context_length}
-                                            if isinstance(inst, dict) else inst for inst in instances[:1]]
+                                            if isinstance(inst, dict) else inst for inst in instances]
             meta["loaded"] = True
     if thinking is not None:
         meta["thinking"] = thinking
@@ -211,6 +212,11 @@ def recent(db, device=None, path=None, limit=25):
         rows = db.execute(
             f"SELECT {','.join(FIELDS)} FROM model_config_jobs WHERE device=? AND path=? ORDER BY created_at DESC LIMIT ?",
             (device, path, limit),
+        ).fetchall()
+    elif device:
+        rows = db.execute(
+            f"SELECT {','.join(FIELDS)} FROM model_config_jobs WHERE device=? ORDER BY created_at DESC LIMIT ?",
+            (device, limit),
         ).fetchall()
     else:
         rows = db.execute(

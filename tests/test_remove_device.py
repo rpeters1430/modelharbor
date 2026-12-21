@@ -54,3 +54,18 @@ def test_remove_device_requires_auth_and_rejects_live_agent(tmp_path, monkeypatc
     assert client.delete("/api/agents/" + device, headers=headers).status_code == 409
     with closing(main.connect()) as db:
         assert db.execute("SELECT COUNT(*) FROM models").fetchone()[0] == 6
+
+
+def test_remove_device_forgets_benchmarks_and_local_only_marks(tmp_path, monkeypatch):
+    client, headers, device = setup_device(tmp_path, monkeypatch)
+    with closing(main.connect()) as db, db:
+        for agent in (device, device + "-other"):
+            db.execute("""INSERT INTO model_benchmarks(id,device,agent,path,model_name,runtime,state,created_at,updated_at)
+                VALUES (?,?,?,'m','m','ollama','queued',1,1)""", (agent, agent + ":ollama", agent))
+            db.execute("INSERT INTO match_ignored VALUES (?,1)", (main.ignore_key(agent + ":lemonade", "m", None),))
+        db.execute("INSERT INTO match_ignored VALUES (?,1)", ("c" * 64,))  # by hash: may be on other PCs too
+    assert client.delete("/api/agents/" + device, headers=headers).status_code == 200
+    with closing(main.connect()) as db:
+        assert [r[0] for r in db.execute("SELECT agent FROM model_benchmarks")] == [device + "-other"]
+        assert sorted(r[0] for r in db.execute("SELECT sha256 FROM match_ignored")) == sorted(
+            ["c" * 64, main.ignore_key(device + "-other:lemonade", "m", None)])

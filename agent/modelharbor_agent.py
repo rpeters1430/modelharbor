@@ -124,7 +124,10 @@ def run_once(cfg, token, dry_run=False, reporter=None, lock=None, config_path=DE
                         os.utime(lock)
                     except OSError:
                         pass
-            fill_hashes(comfy + (llamacpp or []), cfg.get("hash_cache") or Path(config_path).with_name("hashes.json"), progress=hashing)
+            # Forget the hashes of deleted files only when every folder was read; an unreachable one keeps its own.
+            complete = all(Path(root).is_dir() for root in roots) and (not llama_dir or llamacpp is not None)
+            fill_hashes(comfy + (llamacpp or []), cfg.get("hash_cache") or Path(config_path).with_name("hashes.json"),
+                        progress=hashing, prune=complete)
         ollama = None
         if cfg.get("ollama_enabled", True):
             try:
@@ -372,6 +375,10 @@ def main():
             sync(cfg, token, args.dry_run, config_path=args.config)
         except (requests.RequestException, OSError, ValueError) as exc:
             LOG.error("Sync failed (will retry): %s", exc)
+        except Exception:  # noqa: BLE001 - a bug in one scanner must not stop the scheduled syncs for good
+            if args.once or args.dry_run:
+                raise
+            LOG.exception("Sync failed unexpectedly (will retry)")
         if args.once or args.dry_run:
             break
         time.sleep(interval)

@@ -74,7 +74,8 @@ def _by_hash(digest, get):
         body = get(f"https://{host}/api/v1/model-versions/by-hash/{digest}")
         if body is not None:
             data = json.loads(body)
-            return data if isinstance(data.get("modelId"), int) else None
+            if isinstance(data, dict) and isinstance(data.get("modelId"), int):
+                return data  # otherwise an error body: the other site may still know the file
     return None
 
 def _autov3(item):

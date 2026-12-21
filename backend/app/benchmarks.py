@@ -71,7 +71,7 @@ def create(db, device, path, prompt=None):
         "path": path,
         "model_name": name,
         "runtime": runtime,
-        "prompt": (prompt or DEFAULT_PROMPT).strip()[:1000],
+        "prompt": ((prompt or "").strip() or DEFAULT_PROMPT)[:1000],
         "state": "queued",
         "tokens_per_sec": None,
         "ttft_ms": None,
@@ -146,6 +146,11 @@ def list_benchmarks(db, device=None, path=None, limit=50):
         rows = db.execute(
             f"SELECT {','.join(FIELDS)} FROM model_benchmarks WHERE device=? AND path=? ORDER BY created_at DESC LIMIT ?",
             (device, path, limit),
+        ).fetchall()
+    elif device:
+        rows = db.execute(
+            f"SELECT {','.join(FIELDS)} FROM model_benchmarks WHERE device=? ORDER BY created_at DESC LIMIT ?",
+            (device, limit),
         ).fetchall()
     else:
         rows = db.execute(

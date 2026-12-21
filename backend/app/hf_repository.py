@@ -131,6 +131,8 @@ def list_model_files(repo, query=""):
         hidden = isinstance(digest, str) and bool(digest) and set(digest) == {"*"}
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
             digest = None
+        else:
+            digest = digest.lower()  # the agent and the inventory compare lowercase hex
         size = item.get("size")
         files.append({
             "path": path,

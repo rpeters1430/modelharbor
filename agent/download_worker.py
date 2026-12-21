@@ -112,7 +112,7 @@ def download_file(session, job, roots, report_progress, directory=None):
                         report_progress(done)
                         last = time.monotonic()
             sha = digest.hexdigest()
-            if job.get("expected_sha") and sha != job["expected_sha"]:
+            if job.get("expected_sha") and sha != job["expected_sha"].lower():
                 raise ValueError("Downloaded file hash did not match the provider")
             if target.exists():
                 raise ValueError(f"{name} appeared while downloading")
@@ -328,8 +328,9 @@ def download_llamacpp(session, job, models_dir, restart_command, report_progress
     directory = Path(models_dir).resolve(strict=True)
     existing = directory / (job.get("file_name") or "")
     if ((job.get("file_name") or "").startswith("mmproj-") and job.get("expected_sha") and existing.is_file()
-            and not existing.is_symlink() and existing.parent == directory and sha256_file(existing) == job["expected_sha"]):
-        return job["expected_sha"], str(existing)  # this model's projector is already here (a re-download)
+            and not existing.is_symlink() and existing.parent == directory
+            and sha256_file(existing) == job["expected_sha"].lower()):
+        return job["expected_sha"].lower(), str(existing)  # this model's projector is already here (a re-download)
     sha, path = download_file(session, job, [], report_progress, directory=directory)
     error = llamacpp_scan.restart(restart_command)
     if error:  # the file is saved and verified; a manual restart makes it appear
@@ -401,9 +402,9 @@ def delete_old(job, roots, hasher=sha256_file):
     old, new = allowed_file(job["path"], roots), allowed_file(job["new_path"], roots)
     if old.resolve() == new.resolve():
         raise ValueError("Old and new paths are the same file")
-    if hasher(new) != job["new_sha"]:
+    if hasher(new) != (job["new_sha"] or "").lower():
         raise ValueError("The new file no longer matches its verified hash; nothing was deleted")
-    if hasher(old) != job["old_sha"]:
+    if hasher(old) != (job["old_sha"] or "").lower():
         raise ValueError("The old file changed since it was inventoried; nothing was deleted")
     os.remove(old)
 
