@@ -14,6 +14,8 @@ from .sources import annotate
 SAFE_NAME = re.compile(r"^[\w .()+,-]{1,200}\.(?:safetensors|ckpt|pt|pth|bin|gguf|onnx)$")
 ACTIVE = ("queued", "running")
 STALE_SECONDS = 1800
+# LLM servers that keep their own copy of a model: it is updated there, not downloaded next to a file.
+RUNTIME_MANAGED = ("lemonade", "lmstudio")
 FIELDS = ("id", "device", "path", "provider", "file_name", "size_bytes", "state", "bytes_done",
           "error", "result_path", "created_at", "updated_at", "cleanup", "cleanup_error", "target_folder", "source_ref", "base_model", "trigger_words", "runtime_job_id")
 
@@ -71,7 +73,7 @@ def create(db, device, path):
     record = _record(db, device, path)
     if not record["update"]:
         raise HTTPException(409, "No update is available for this model")
-    if record["update"]["provider"] in ("lemonade", "lmstudio"):
+    if record["update"]["provider"] in RUNTIME_MANAGED:
         raise HTTPException(409, "This runtime manages its own model copy; update it from the runtime")
     url, file_name, expected, size = _plan(db, record)
     if url and not SAFE_NAME.fullmatch(file_name or ""):
@@ -84,6 +86,34 @@ def create(db, device, path):
         state,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,'queued',?,?)""",
         (job["id"], physical_device(device), device, path, job["provider"], url, file_name, expected, size, now, now))
     return job
+
+def update_all(db, hidden=()):
+    """Queue every available update at once. Returns {"queued": [jobs], "skipped": [{name, device, path, reason}]}.
+
+    hidden: inventory devices whose LLM server the agent can't reach, as the dashboard hides them. Each file is
+    updated once, through a name that carries the update itself (a hard link's other names share it)."""
+    fields = ("device", "path", "name", "kind", "size_bytes", "modified_ns", "sha256", "file_id", "checkpoint",
+              "update_available")
+    rows = db.execute(f"SELECT {','.join(fields)} FROM models ORDER BY device,path").fetchall()
+    records = annotate(db, [dict(zip(fields, row)) for row in rows if row[0] not in hidden])
+    queued, skipped, seen = [], [], set()
+    for record in records:
+        if not record["update"]:
+            continue
+        key = (physical_device(record["device"]), record["file_id"]) if record["file_id"] else (record["device"], record["path"])
+        if key in seen:
+            continue
+        seen.add(key)
+        if record["update"]["provider"] in RUNTIME_MANAGED:
+            skipped.append({"name": record["name"], "device": record["device"], "path": record["path"],
+                            "reason": "Update it from the LLM server, which keeps its own copy"})
+            continue
+        try:
+            queued.append(create(db, record["device"], record["path"]))
+        except HTTPException as exc:
+            skipped.append({"name": record["name"], "device": record["device"], "path": record["path"],
+                            "reason": str(exc.detail)})
+    return {"queued": queued, "skipped": skipped}
 
 def claim(db, agent):
     now = int(time.time())

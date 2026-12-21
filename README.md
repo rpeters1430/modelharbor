@@ -10,6 +10,7 @@ Self-hosted, mobile-friendly AI model inventory and management dashboard for **C
 - Search, model type filters, device filters, and model detail views.
 - SQLite-backed inventory API with token authentication.
 - ComfyUI scanner and job agent for Windows and Linux. Downloads go straight into the matching ComfyUI model folder. See [Linux agent setup](docs/LINUX_AGENT.md).
+- Storage tab: disk use per PC and per model type, duplicate copies of the same file with one-click cleanup (hard links don't count, and the oldest copy is kept), int8 savings and the largest models. **Update all** queues every available update at once. See [docs/SOURCES_AND_UPDATES.md](docs/SOURCES_AND_UPDATES.md#storage-and-cleanup).
 - Convert tab: shrink diffusion models and text encoders (those that don't fit the GPU first) to ComfyUI's `int8_convrot` format on the PC, optionally deleting the original once the copy is verified, and recognise your own conversions. See [docs/WINDOWS_AGENT.md](docs/WINDOWS_AGENT.md).
 - Paste an Ollama website link in **Browse → Inspect link**, or choose **Ollama** and enter `model:tag`. Select the PC and click **Download**. The PC’s agent asks local Ollama to pull the exact tag, including bundled layers and configuration. Progress and failures appear in the download tray. Names without a tag use `latest`; Ollama must be running on the PC.
 - llama.cpp: hash-checked Hugging Face GGUF downloads straight into `llama-server`'s models folder, which then restarts so the model is ready. With [llama-swap](https://github.com/mostlygeek/llama-swap), the agent writes a model file for each GGUF instead. See [llama.cpp setup](docs/LLAMACPP.md).
@@ -136,7 +137,7 @@ That only previews what is found. `agent/modelharbor_agent.py` does the uploadin
 
 - **ModelHarbor 2.0 foundation:** LM Studio inventory, Hugging Face GGUF download, and explicit load/unload controls. See [LM Studio setup](docs/LMSTUDIO.md).
 - **Model sets:** save named collections and see missing or unknown model requirements per device/runtime.
-- **Fit and storage insight:** add explainable context-aware LLM fit estimates and fleet-wide duplicate/storage reporting.
+- **Fit and storage insight:** add explainable context-aware LLM fit estimates. (Duplicate and storage reporting is in the Storage tab.)
 - **Job recovery:** improve reconciliation and safe controls for long-running operations.
 
 Licensed as specified in the repository. No license is implied by this README.

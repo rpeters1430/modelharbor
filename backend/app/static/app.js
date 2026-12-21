@@ -64,9 +64,9 @@ function showNotice(message){ clearTimeout(noticeTimer); $("notice").textContent
 let readOnly=false;
 function setStatus(online){ $("status").textContent=online?(readOnly?"● Connected · read-only":"● Connected"):"● Disconnected"; $("status").classList.toggle("online",online); $("status").title=online&&readOnly?"This token can view the dashboard but not download, delete or change anything":""; }
 function openAuth(){ $("token").value=token; $("auth-dialog").showModal(); }
-const VIEWS=["overview","library","browse","convert","devices"];
+const VIEWS=["overview","library","browse","convert","storage","devices"];
 // The tab lives in the URL hash so Back returns to the previous tab instead of closing the installed app.
-function switchView(next){view=next;if(location.hash.slice(1)!==next)location.hash=next;document.querySelector(".stats").hidden=next!=="overview";document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("active",b.dataset.view===next));document.querySelectorAll(".view").forEach(e=>e.hidden=e.id!==next+"-view");$("heading").textContent=({overview:"Model overview",library:"Model library",browse:"Browse models",convert:"Convert models",devices:"Connected sources"})[next];}
+function switchView(next){view=next;if(location.hash.slice(1)!==next)location.hash=next;document.querySelector(".stats").hidden=next!=="overview";document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("active",b.dataset.view===next));document.querySelectorAll(".view").forEach(e=>e.hidden=e.id!==next+"-view");$("heading").textContent=({overview:"Model overview",library:"Model library",browse:"Browse models",convert:"Convert models",storage:"Storage & cleanup",devices:"Connected sources"})[next];}
 let currentModel=null;
 function reopen(){const fresh=models.find(x=>x.device===currentModel.device&&x.path===currentModel.path);if(fresh)details(fresh);}
 async function showCivitaiVersions(item,target,host="civitai.com"){
@@ -1413,6 +1413,7 @@ function render(){
  $("devices-count").textContent=physical.length;
  const files=models.filter(m=>!m.hard_link);
  $("updates-count").textContent=files.filter(m=>m.update).length.toLocaleString();
+ $("update-all").hidden=readOnly||!updatable().length;
  $("identified-count").textContent=files.filter(m=>m.source).length+" of "+files.length+" files identified";
  const toMatch=files.filter(isUnmatched).length;$("unmatched-link").hidden=!toMatch;$("unmatched-link").textContent=toMatch+" to match →";
  fill($("recent"),models.slice(0,8),"No models indexed yet. Run the inventory agent on your PC.");
@@ -1425,6 +1426,7 @@ function render(){
  devices.forEach(device=>{const matching=models.filter(m=>m.device===device);const b=text("button","","model");b.append(text("span","▣","glyph"));const info=text("span","","model-text");info.append(text("div",device,"model-name"),text("div",matching.length+" models · "+fmt(matching.reduce((n,m)=>n+(m.hard_link?0:m.size_bytes),0)),"model-sub"));b.append(info,text("span","›","chevron"));b.onclick=()=>{switchView("library");$("device").value=device;filter();};deviceList.append(b);});
  if(!devices.length)deviceList.append(text("p","No inventory sources registered.","muted"));
  renderBenchmarksOverview();
+ renderStorage();
  filter();
 }
 async function renderBenchmarksOverview(){
@@ -1452,6 +1454,7 @@ function filter(){
  const active=["kind","device","family","folder"].filter(id=>$(id).value).length+["duplicates","updates","unmatched"].filter(id=>$(id).checked).length;
  $("filter-toggle").textContent="Filters & sort"+(active?" ("+active+" active)":"");
  $("auto-match-btn").hidden=!unmatched||!models.some(isUnmatched);
+ $("library-update-all").hidden=readOnly||!updates||!updatable().length;
  fill($("library"),subset.slice(0,500),"No matching models.");
  if(subset.length>500)$("library").append(text("p","Showing first 500 results. Narrow your filters to see more.","muted"));
 }
@@ -1650,6 +1653,122 @@ function renderConvert(){
   }
   jobs.append(row);
  });
+}
+// Update all: every model whose update ModelHarbor downloads itself (LLM servers update their own copies).
+const updatable=()=>models.filter(m=>m.update&&!m.hard_link&&!["lemonade","lmstudio"].includes(m.update.provider));
+async function updateAll(button){
+ const list=updatable();if(!list.length){showNotice("No updates to download.");return;}
+ const ollama=list.filter(m=>m.update.provider==="ollama").length,files=list.length-ollama;
+ if(!confirm("Download "+list.length+" update"+(list.length===1?"":"s")+"?\n\n"+
+  (files?files+" file"+(files===1?"":"s")+": each is saved next to the current file and checked against its published SHA-256. Once it matches, the old version is deleted, except for files you linked by hand, which wait for you.\n":"")+
+  (ollama?ollama+" Ollama model"+(ollama===1?"":"s")+": Ollama pulls the newer build in place.\n":"")+
+  "\nThe PC's agent works through them one at a time; progress shows in the download tray."))return;
+ button.disabled=true;
+ try{
+  const result=await apiRequest("/api/downloads/update-all","POST");
+  pollDownloads();$("download-tray").classList.remove("collapsed");
+  showNotice("Queued "+result.queued.length+" update"+(result.queued.length===1?"":"s")+(result.skipped.length?" · "+result.skipped.length+" skipped":""));
+  if(result.skipped.length)alert("Not queued:\n\n"+result.skipped.slice(0,20).map(x=>x.name+": "+x.reason).join("\n")+(result.skipped.length>20?"\n…and "+(result.skipped.length-20)+" more":""));
+ }catch(err){showNotice("Updates not queued: "+err.message);}
+ finally{button.disabled=false;}
+}
+$("update-all").addEventListener("click",e=>updateAll(e.currentTarget));
+$("library-update-all").addEventListener("click",e=>updateAll(e.currentTarget));
+// Storage & cleanup: where the disk space goes, and copies that waste it.
+const sizeOf=m=>Number(m.size_bytes)||0;
+function sumBy(list,key){const map=new Map();list.forEach(m=>{const k=key(m);map.set(k,(map.get(k)||0)+sizeOf(m));});return [...map].sort((a,b)=>b[1]-a[1]);}
+function barRows(target,entries,total){
+ entries.forEach(([label,bytes])=>{const row=text("div"),line=text("div","","type-line");line.append(text("span",label),text("span",fmt(bytes)));
+  const bar=text("div","","bar"),inner=text("span");inner.style.width=(total?bytes/total*100:0)+"%";bar.append(inner);row.append(line,bar);target.append(row);});
+}
+const hardLinksOf=m=>m.file_id?models.filter(x=>x.device===m.device&&x.file_id===m.file_id&&x.path!==m.path):[];
+// Separate files with the same SHA-256 on one PC; hard links are one file and never count. Only files the
+// dashboard can delete (ComfyUI and llama.cpp folders) are listed. The oldest copy of each is the one to keep.
+function duplicateGroups(){
+ const groups=new Map();
+ models.filter(m=>!m.hard_link&&m.sha256&&/:(comfyui|llamacpp)$/.test(m.device)&&sizeOf(m)>0).forEach(m=>{
+  const key=(m.physical_device||m.device)+"\n"+m.sha256;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(m);});
+ return [...groups.values()].filter(g=>g.length>1).map(copies=>{
+  copies.sort((a,b)=>((a.modified_ns>b.modified_ns)-(a.modified_ns<b.modified_ns))||a.path.length-b.path.length||a.path.localeCompare(b.path));
+  return {copies,keep:copies[0],wasted:(copies.length-1)*sizeOf(copies[0])};
+ }).sort((a,b)=>b.wasted-a.wasted);
+}
+let deletingCopies=false;
+async function deleteCopies(list,status){
+ deletingCopies=true;const failed=[],jobs=[];
+ try{
+  for(const m of list){
+   status.textContent="Queuing "+(jobs.length+failed.length+1)+" of "+list.length+"…";
+   try{jobs.push({m,job:await apiRequest("/api/models/delete","POST",{device:m.device,path:m.path})});}catch(err){failed.push(m.name+": "+err.message);}
+  }
+  let pending=jobs;
+  while(pending.length){
+   status.textContent="The PC's agent re-checks each file's SHA-256, then deletes it: "+(jobs.length-pending.length)+" of "+jobs.length+" done…";
+   await new Promise(r=>setTimeout(r,3000));
+   const next=[];
+   for(const item of pending){
+    try{item.job=await apiRequest("/api/deletes/"+encodeURIComponent(item.job.id));}catch(_){}
+    if(item.job.state==="queued"||item.job.state==="running")next.push(item);
+    else if(item.job.state==="failed")failed.push(item.m.name+": "+(item.job.error||"failed"));
+   }
+   pending=next;
+  }
+ }finally{deletingCopies=false;}
+ const done=jobs.filter(x=>x.job.state==="done"),freed=done.reduce((n,x)=>n+sizeOf(x.m),0);
+ status.textContent="Deleted "+done.length+" cop"+(done.length===1?"y":"ies")+", "+fmt(freed)+" freed."+(failed.length?" Not deleted: "+failed.join("; "):"");
+ await refresh();
+}
+function confirmDelete(list,intro){
+ return confirm(intro+"\n\n"+list.slice(0,15).map(m=>[m.path,...hardLinksOf(m).map(x=>x.path+" (hard link)")].join("\n")).join("\n")+
+  (list.length>15?"\n…and "+(list.length-15)+" more":"")+"\n\nPreview images and .metadata.json files of each go too. The PC re-checks every file's SHA-256 first and deletes nothing that changed. This cannot be undone.");
+}
+function renderStorage(){
+ const usage=$("storage-usage");if(!usage)return;usage.replaceChildren();
+ const files=models.filter(m=>!m.hard_link&&sizeOf(m)>0);
+ const pcs=sumBy(files,m=>m.physical_device||m.device);
+ if(!pcs.length)usage.append(text("p","Disk use appears after the first inventory scan.","muted"));
+ pcs.forEach(([pc,total])=>{
+  const mine=files.filter(m=>(m.physical_device||m.device)===pc),card=text("div","","storage-pc");
+  card.append(text("h3",pc),text("div",fmt(total)+" in "+mine.length+" models","model-sub"));
+  card.append(text("div","WHERE","storage-sub"));barRows(card,sumBy(mine,m=>{const rt=m.device.includes(":")?m.device.split(":").pop():"other";return rt==="comfyui"?"ComfyUI":providerName(rt);}),total);
+  card.append(text("div","WHAT","storage-sub"));barRows(card,sumBy(mine,m=>m.kind).slice(0,6),total);
+  usage.append(card);
+ });
+ const groups=duplicateGroups(),wasted=groups.reduce((n,g)=>n+g.wasted,0),extra=groups.flatMap(g=>g.copies.filter(m=>m!==g.keep));
+ $("storage-dup-summary").textContent=groups.length?groups.length+" file"+(groups.length===1?" has":"s have")+" extra copies on the same PC, using "+fmt(wasted)+". Identical by SHA-256; hard links don't count.":
+  "No duplicate copies. Only separate files with the same SHA-256 on the same PC count; hard links are one file.";
+ const all=$("storage-dedupe-all");all.hidden=readOnly||!extra.length;all.disabled=deletingCopies;
+ all.textContent="Delete "+extra.length+" extra cop"+(extra.length===1?"y":"ies")+" (frees "+fmt(wasted)+")";
+ all.onclick=()=>{if(confirmDelete(extra,"Permanently delete "+extra.length+" duplicate cop"+(extra.length===1?"y":"ies")+"? The oldest copy of each file is kept. These are deleted:"))deleteCopies(extra,$("storage-dedupe-status"));};
+ const list=$("storage-duplicates");list.replaceChildren();
+ groups.slice(0,100).forEach(g=>{
+  const box=text("div","","storage-group");
+  box.append(text("div",g.keep.name,"model-name"),text("div",g.copies.length+" copies of "+fmt(sizeOf(g.keep))+" · "+fmt(g.wasted)+" extra · "+(g.keep.physical_device||g.keep.device),"model-sub"));
+  g.copies.forEach(m=>{
+   const row=text("div","","storage-copy"),links=hardLinksOf(m).length;
+   row.append(text("span",m.path+(links?" (+"+links+" hard link"+(links===1?"":"s")+")":"")));
+   if(m===g.keep)row.append(text("span","oldest","keep"));
+   if(!readOnly){
+    const b=text("button","Keep only this","repo-action");b.type="button";b.disabled=deletingCopies;
+    b.onclick=()=>{const others=g.copies.filter(x=>x!==m);if(confirmDelete(others,"Keep "+m.path+" and permanently delete the other "+(others.length===1?"copy":others.length+" copies")+"?"))deleteCopies(others,$("storage-dedupe-status"));};
+    row.append(b);
+   }
+   box.append(row);
+  });
+  list.append(box);
+ });
+ if(groups.length>100)list.append(text("p","Showing the 100 that waste the most space.","muted"));
+ const savings=$("storage-savings");savings.replaceChildren();
+ const convertible=convertCandidates(),half=convertible.reduce((n,m)=>n+sizeOf(m)/2,0);
+ if(convertible.length){
+  const row=text("div","","model convert-row"),info=text("span","","model-text");
+  info.append(text("div","Convert "+convertible.length+" 16- or 32-bit model"+(convertible.length===1?"":"s")+" to int8: about "+fmt(half)+" back","model-name"),
+   text("div","Diffusion models and text encoders, about half the size, once you delete each original","model-sub"));
+  const b=text("button","Open Convert","repo-action");b.type="button";b.onclick=()=>switchView("convert");
+  row.append(text("span","⇣","glyph"),info,b);savings.append(row);
+ }
+ savings.append(text("h3","Largest models","section-title"));
+ fill(savings.appendChild(text("div","","model-list")),[...files].sort((a,b)=>sizeOf(b)-sizeOf(a)).slice(0,10),"No models yet.");
 }
 let allDownloads=[];
 function renderDownloadTray(){
