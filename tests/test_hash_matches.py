@@ -96,3 +96,15 @@ def test_inventory_hash_resolves_without_worker(db):
         bad=queue_job(db,"pc:comfyui","C:/models/m.safetensors","owner/collection","other.safetensors",OTHER)
     assert (good["state"],bad["state"])==("verified","mismatch")
     assert claim_job(db,"pc:comfyui") is None
+
+def test_reselecting_clears_the_old_links_update(db):
+    # The file was linked to another repository whose file has since changed: that update is not this file's.
+    db.execute("""INSERT INTO selected_matches (device,path,repository,remote_path,sha256,local_size,local_modified_ns,
+        selected_at,latest_sha,latest_checked_at) VALUES ('pc:comfyui','C:/models/m.safetensors','old/repo','m.safetensors',
+        ?,145,1234,1,?,1)""", (DIGEST, OTHER))
+    job=queue(db)
+    claim_job(db,"pc:comfyui")
+    finish_job(db,job["id"],"pc:comfyui",DIGEST,None)
+    with patch("backend.app.hash_matches._remote_file",return_value=remote()):
+        select_match(db,job["id"])
+    assert db.execute("SELECT repository,latest_sha FROM selected_matches").fetchone()==("owner/collection",DIGEST)

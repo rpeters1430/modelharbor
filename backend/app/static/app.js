@@ -92,17 +92,19 @@ async function showCivitaiVersions(item,target,host="civitai.com"){
  }catch(err){target.replaceChildren(text("p",err.message,"muted"));}
 }
 const VERDICT_TEXT={exact:"✓ Contains your file (identical)",same_weights:"✓ Contains your file (same weights; only the file's info differs)",
+ converted:"≈ Looks like the original of your conversion (same name, different contents). Not a verified match.",
  same_size:"≈ Has a file the same size as yours, but with different contents (an edited copy?). Not a safe match."};
 // Civitai results judged against the user's file by fingerprint and size, so they never have to guess.
 async function checkCivitai(q,target,host="civitai.com"){
  const m=currentModel,data=await apiRequest("/api/civitai/check?"+new URLSearchParams({device:m.device,path:m.path,q,host}));
  target.replaceChildren();
- const found=data.models.flatMap(x=>x.files.filter(f=>f.verdict!=="same_size").map(f=>({x,f})));
+ // Only a hash match is the user's file; "converted" is a name match and "same_size" a coincidence.
+ const found=data.models.flatMap(x=>x.files.filter(f=>SURE.has(f.verdict)).map(f=>({x,f})));
  if(found.length){
   target.append(text("p","✓ Found your file on Civitai. Linking it is safe.","match-verified"));
   found.forEach(({x,f})=>{const b=text("button","Link to "+x.name+" — "+f.version_name+(f.base_model?" · "+f.base_model:""),"primary");b.type="button";
    b.addEventListener("click",async()=>{b.disabled=true;try{const r=await apiRequest("/api/civitai/link","POST",{device:m.device,path:m.path,model_id:x.id,version_id:f.version_id,file_id:f.file_id});
-    await refresh();showNotice((r.same_weights?"Linked (same weights): ":"Linked (exact hash match): ")+m.name+" → "+x.name+" "+f.version_name);reopen();}catch(err){target.append(text("p",err.message,"muted"));b.disabled=false;}});
+    await refresh();showNotice((r.same_weights?"Linked (same weights): ":r.verified?"Linked (exact hash match): ":"Linked by hand: ")+m.name+" → "+x.name+" "+f.version_name);reopen();}catch(err){target.append(text("p",err.message,"muted"));b.disabled=false;}});
    target.append(b);});
  }else target.append(text("p",data.models.length?"✗ Your file isn't in these results. All "+data.checked_files+" files in "+data.models.length+" models were compared with yours by fingerprint and size, and none of them is your file. It may be a deleted version, a re-upload, or from another site. Try a different search, or press “Mark as local only”.":"No models found. Try a shorter name.","match-none"));
  data.models.forEach(x=>{
@@ -304,6 +306,7 @@ function renderDelete(m){
  const box=$("delete-box");box.replaceChildren();
  if(m.device.endsWith(":unsloth")){
   if(!m.runtime_meta?.cache_path){box.append(text("p","Unsloth did not identify the cache copy. Delete this model in Unsloth Studio.","muted"));return;}
+  if(readOnly)return;  // a viewer token can't delete; the NAS would refuse
   const b=text("button","Delete from Unsloth…","repo-action danger"),status=text("p","","muted");b.type="button";box.append(b,status);
   b.addEventListener("click",async()=>{
    if(!confirm("Permanently delete "+m.name+" from this Unsloth cache?\n\nThis repository may be shared with other applications. This cannot be undone."))return;
@@ -316,7 +319,7 @@ function renderDelete(m){
   });return;
  }
  if(m.kind.startsWith("llamaserver/")){renderLlamaServerDelete(m,box);return;}
- if(!/:(comfyui|llamacpp)$/.test(m.device)||!m.sha256)return;
+ if(readOnly||!/:(comfyui|llamacpp)$/.test(m.device)||!m.sha256)return;
  const pc=m.device.replace(/:(comfyui|llamacpp)$/,""),links=m.file_id?models.filter(x=>x.device===m.device&&x.file_id===m.file_id):[m];
  const b=text("button","Delete from "+pc+"…","repo-action danger");b.type="button";const status=text("p","","muted");box.append(b,status);
  b.addEventListener("click",async()=>{
@@ -335,6 +338,7 @@ function renderDelete(m){
 async function renderDownload(m){
  const box=$("download-box");box.replaceChildren();if(!m.update)return;
  if(m.update.provider==="lemonade"){box.append(text("p","Lemonade keeps its own copy of this model. Update it from Lemonade, which downloads the newer file from Hugging Face.","muted"));return;}
+ if(readOnly){box.append(text("p","A newer version is available ("+(m.update.version_name||"update")+"). Sign in with the dashboard token to download it.","muted"));return;}
  const button=text("button","Download update","primary");button.type="button";const status=text("p","","muted");box.append(button,status);
  if(m.source&&m.source.provider==="civitai"&&!m.source.verified)box.prepend(text("p","Your file differs from the published one (a converted copy, for example). The update downloads the original format: convert it again before deleting your old file.","muted"));
  let job=null,wasActive=false;
@@ -360,6 +364,7 @@ async function renderDownload(m){
 }
 function renderLinkTools(m){
  const box=$("link-box");box.replaceChildren();
+ if(readOnly)return;
  if(isUnmatched(m)||m.match_ignored){
   // Own LoRAs and merges are on no site; marking them keeps the Unmatched list to real work.
   const b=text("button",m.match_ignored?"Show in Unmatched again":"Mark as local only (not on any site)","repo-action");b.type="button";
@@ -442,6 +447,7 @@ function confirmLink(c,m){
 }
 async function renderSuggestedMatches(m){
  const box=$("suggest-matches-box");box.replaceChildren();box.hidden=true;
+ if(readOnly)return;  // every suggestion is a link action, which a viewer token can't take
  // Local-only files named like a conversion (int8, fp8…) are often the user's own copy of a published model.
  if(!isUnmatched(m)&&!(m.match_ignored&&!m.source&&COMPACT_NAME.test(m.name)))return;
  box.hidden=false;box.append(text("p","Searching for match candidates on Civitai & Hugging Face…","muted"));

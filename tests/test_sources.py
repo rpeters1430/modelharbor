@@ -252,3 +252,11 @@ def test_malformed_stored_trigger_words_do_not_break_the_inventory(db):
     db.execute("""INSERT INTO selected_matches (device,path,repository,remote_path,sha256,local_size,local_modified_ns,
         selected_at,trigger_words) VALUES ('pc:comfyui','C:/m/loras/hf.safetensors','a/b','hf.safetensors',?,100,1,1,'[oops')""", (SHA,))
     assert records(db)[0]["source"]["trained_words"] == ["[oops"]
+
+def test_an_error_body_from_civitai_com_still_tries_civitai_red(db):
+    add(db, "C:/m/loras/x.safetensors")
+    calls = []
+    run_pass(db, fake({f"https://civitai.com/api/v1/model-versions/by-hash/{SHA}": {"error": "Model not found"},
+                       f"https://civitai.red/api/v1/model-versions/by-hash/{SHA}": OLD,
+                       "https://civitai.com/api/v1/models/7": {"modelVersions": [OLD]}}, calls), pause=0)
+    assert records(db)[0]["source"]["model_id"] == 7

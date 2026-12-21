@@ -117,13 +117,15 @@ def parse_embedded_meta(meta):
 
     return (trigger_words or None), base_model, title
 
-def fill_hashes(records, cache_path, hasher=file_hashes, progress=None):
+def fill_hashes(records, cache_path, hasher=file_hashes, progress=None, prune=True):
     """Add "sha256" (and "weights_sha256" for safetensors) to each record. Hard links are hashed once.
 
     Cache entries are [size, mtime, sha256, weights_sha256]; older 3-item entries of safetensors files are
     hashed again once to add the weights hash.
 
-    progress(done, total, done_bytes, total_bytes, path) is called before each file is hashed."""
+    progress(done, total, done_bytes, total_bytes, path) is called before each file is hashed.
+    prune=False keeps the cache entries of files not in records: a model folder that was unreachable this time
+    (a network drive that is offline) would otherwise be hashed again in full once it is back."""
     cache = load(cache_path)
     key = lambda r: r.get("file_id") or r["path"]
     stamp = lambda r: [r["size_bytes"], r["modified_ns"]]
@@ -175,5 +177,5 @@ def fill_hashes(records, cache_path, hasher=file_hashes, progress=None):
             record["meta_title"] = entry[6]
     if hashed:
         LOG.info("Hashed %d new or changed model files", hashed)
-    save(cache_path, fresh)  # drops entries for files that no longer exist
+    save(cache_path, fresh if prune else {**cache, **fresh})  # pruning drops entries for files that no longer exist
     return records

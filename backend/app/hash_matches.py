@@ -136,12 +136,17 @@ def select_match(db, job_id):
     remote=_remote_file(repo,remote_path)
     if remote["sha256"] != sha or remote["size_bytes"] != rsize:
         raise HTTPException(409,"Provider metadata changed; verify again")
-    db.execute("""INSERT INTO selected_matches (device,path,repository,remote_path,sha256,local_size,local_modified_ns,selected_at)
-        VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(device,path) DO UPDATE SET
+    # The provider was just checked, so the file is up to date: a previous link's latest_sha (another repository,
+    # or an older revision) must not survive and show a false update.
+    now = int(time.time())
+    db.execute("""INSERT INTO selected_matches (device,path,repository,remote_path,sha256,local_size,local_modified_ns,selected_at,
+        latest_sha,latest_checked_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(device,path) DO UPDATE SET
         repository=excluded.repository,remote_path=excluded.remote_path,
         sha256=excluded.sha256,local_size=excluded.local_size,
-        local_modified_ns=excluded.local_modified_ns,selected_at=excluded.selected_at""",
-        (device,path,repo,remote_path,sha,lsize,modified,int(time.time())))
+        local_modified_ns=excluded.local_modified_ns,selected_at=excluded.selected_at,
+        latest_sha=excluded.latest_sha,latest_checked_at=excluded.latest_checked_at""",
+        (device,path,repo,remote_path,sha,lsize,modified,now,sha,now))
     return {"device":device,"path":path,"repository":repo,"remote_path":remote_path,"sha256":sha,"selected":True}
 
 def selected_for_inventory(db):

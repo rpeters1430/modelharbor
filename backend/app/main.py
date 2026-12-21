@@ -422,8 +422,12 @@ def remove_agent(device: str, x_modelharbor_token: str | None = Header(default=N
             removed = db.execute(f"DELETE FROM models WHERE device IN ({placeholders})", sources).rowcount
             for table in ("selected_matches", "hash_jobs"):
                 db.execute(f"DELETE FROM {table} WHERE device IN ({placeholders})", sources)
-            for table in ("download_jobs", "delete_jobs", "convert_jobs", "model_config_jobs"):
+            for table in ("download_jobs", "delete_jobs", "convert_jobs", "model_config_jobs", "model_benchmarks"):
                 db.execute(f"DELETE FROM {table} WHERE agent=? OR device IN ({placeholders})", (device, *sources))
+            # LLM server models are marked local only by device and path (ignore_key), not by hash.
+            for source in sources:
+                db.execute("DELETE FROM match_ignored WHERE substr(sha256,1,?)=?",
+                           (len(ignore_key(source, "", None)), ignore_key(source, "", None)))
             db.execute("DELETE FROM agent_status WHERE device=?", (device,))
             db.execute("DELETE FROM agent_heartbeats WHERE device=?", (device,))
     return {"ok": True, "device": device, "models_removed": removed}
