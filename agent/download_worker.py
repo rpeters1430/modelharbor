@@ -412,6 +412,17 @@ def delete_old(job, roots, hasher=sha256_file):
 SIDECARS = (".metadata.json", ".civitai.info", ".preview.png", ".preview.jpg", ".preview.jpeg", ".preview.webp",
             ".png", ".jpg", ".jpeg", ".webp")
 
+MODEL_SUFFIXES = {".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".onnx", ".sft"}
+
+def _shares_sidecars(model):
+    """Another model file with the same name stem in the folder ("a.ckpt" next to "a.safetensors") uses the same
+    preview and info files, so they stay."""
+    try:
+        return any(other.stem == model.stem and other.suffix.lower() in MODEL_SUFFIXES and other != model
+                   for other in model.parent.iterdir() if other.is_file())
+    except OSError:
+        return True  # can't tell: keep them
+
 def delete_files(job, roots, hasher=sha256_file):
     """Permanently delete a model file and its hard links, only if it is exactly the inventoried file."""
     files = [allowed_file(p, roots) for p in job["paths"]]
@@ -424,6 +435,8 @@ def delete_files(job, roots, hasher=sha256_file):
         raise ValueError("The file changed since it was inventoried; nothing was deleted")
     for f in files:
         os.remove(f)
+        if _shares_sidecars(f):
+            continue
         for suffix in SIDECARS:
             side = f.with_name(f.stem + suffix)
             if side.is_file() and not side.is_symlink():

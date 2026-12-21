@@ -56,22 +56,27 @@ def recent(db, limit=30):
 def request(db, device, path, delete_source=False):
     if not device.endswith(":comfyui"):
         raise HTTPException(422, "Only ComfyUI model files can be converted")
-    row = db.execute("SELECT name,kind,sha256 FROM models WHERE device=? AND path=?", (device, path)).fetchone()
+    row = db.execute("SELECT name,kind,sha256,file_id FROM models WHERE device=? AND path=?", (device, path)).fetchone()
     if not row:
         raise HTTPException(404, "Model not found in inventory")
-    name, kind, sha = row
+    name, kind, sha, file_id = row
     if reason := ineligible(name, kind):
         raise HTTPException(422, reason)
     if not sha:
         raise HTTPException(409, "This file has not been hashed yet; wait for the agent's next sync")
+    # The same file: this path, or another name of it (a hard link). A separate copy with identical contents is
+    # its own conversion, so the file the user picked is the one converted, next to itself.
+    same_file = [path] + ([r[0] for r in db.execute("SELECT path FROM models WHERE device=? AND file_id=? AND path!=?",
+                                                     (device, file_id, path))] if file_id else [])
     active = db.execute(f"""SELECT {','.join(FIELDS)} FROM convert_jobs WHERE device=? AND sha256=?
-        AND state IN ('queued','running')""", (device, sha)).fetchone()
+        AND path IN ({','.join('?' for _ in same_file)}) AND state IN ('queued','running')""",
+                        (device, sha, *same_file)).fetchone()
     if active:
         job = dict(zip(FIELDS, active))
         if delete_source and not job["delete_source"]:
-            # The job is found by content, so it may be for an identical file elsewhere: never delete that one.
+            # Found under another name of the file (a hard link): deleting that name would not free the space.
             if job["path"] != path:
-                raise HTTPException(409, "An identical file is already being converted; wait for it to finish")
+                raise HTTPException(409, "This file is already being converted under another name; wait for it to finish")
             # Ticking "delete the original" on a job that has not started yet still counts.
             if job["state"] == "queued":
                 db.execute("UPDATE convert_jobs SET delete_source=1 WHERE id=?", (job["id"],))

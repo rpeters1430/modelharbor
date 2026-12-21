@@ -117,6 +117,17 @@ def test_agent_deletes_only_the_inventoried_file(tmp_path):
     assert sorted(p.name for p in loras.rglob("*") if p.is_file()) == ["keep.safetensors"]
 
 
+
+def test_preview_shared_with_a_same_named_model_is_kept(tmp_path):
+    loras = tmp_path / "loras"
+    loras.mkdir()
+    model = loras / "a.safetensors"
+    model.write_bytes(b"weights")
+    (loras / "a.ckpt").write_bytes(b"older format")
+    (loras / "a.preview.png").write_bytes(b"png")
+    delete_files({"paths": [str(model)], "sha256": hashlib.sha256(b"weights").hexdigest()}, [str(tmp_path)])
+    assert sorted(p.name for p in loras.iterdir()) == ["a.ckpt", "a.preview.png"]
+
 def test_comfy_org_quant_names_group_together():
     names = [("diffusion_models/qwen_image_2.1_bf16.safetensors", 14.2), ("diffusion_models/qwen_image_2.1_int8_convrot.safetensors", 7.3),
              ("text_encoders/qwen3vl_8b_bf16.safetensors", 17.5), ("text_encoders/qwen3vl_8b_int8_convrot.safetensors", 9.4),

@@ -86,7 +86,7 @@ For a pasted Hugging Face link, the **★ Recommended** file changes with **Save
 
 ## Deleting files from a PC
 
-Open a ComfyUI file and press **Delete from <PC>…**. The confirmation lists every path. Copies that are hard links of the same file (a family folder next to the loose file) are deleted together, because deleting only one would free no space. The agent re-checks the SHA-256 first and deletes nothing if the file changed. Preview images and `.metadata.json`/`.civitai.info` files with the same name go too. Set `"deletes_enabled": false` in `agent.json` to turn this off on a PC.
+Open a ComfyUI file and press **Delete from <PC>…**. The confirmation lists every path. Copies that are hard links of the same file (a family folder next to the loose file) are deleted together, because deleting only one would free no space. The agent re-checks the SHA-256 first and deletes nothing if the file changed. Preview images and `.metadata.json`/`.civitai.info` files with the same name go too, unless another model file with that name is still in the folder (`a.ckpt` next to `a.safetensors`): those files belong to it as well, so they stay. Set `"deletes_enabled": false` in `agent.json` to turn this off on a PC.
 
 ## Unmatched files and auto-matching
 

@@ -241,10 +241,22 @@ def test_delete_never_applies_to_an_identical_file_elsewhere(db):
     db.executemany("INSERT INTO models VALUES ('pc:comfyui',?,'a_bf16.safetensors','diffusion',24,1,NULL,?)",
                    [(a, SRC), (b, SRC)])
     job = converts.request(db, "pc:comfyui", a)
+    # A separate copy with the same contents is its own conversion, of the file the user picked.
+    other = converts.request(db, "pc:comfyui", b, delete_source=True)
+    assert other["id"] != job["id"] and other["path"] == b and other["delete_source"]
+    assert not converts.get(db, job["id"])["delete_source"]
+    assert converts.request(db, "pc:comfyui", b)["id"] == other["id"]
+
+
+def test_a_hard_link_is_the_same_conversion_and_never_deletes_the_other_name(db):
+    a, b = "C:/m/diffusion_models/a_bf16.safetensors", "C:/m/diffusion_models/Flux/a_bf16.safetensors"
+    db.executemany("INSERT INTO models VALUES ('pc:comfyui',?,'a_bf16.safetensors','diffusion',24,1,'1:2',?)",
+                   [(a, SRC), (b, SRC)])
+    job = converts.request(db, "pc:comfyui", a)
+    assert converts.request(db, "pc:comfyui", b)["id"] == job["id"]
     with pytest.raises(HTTPException) as err:
         converts.request(db, "pc:comfyui", b, delete_source=True)
     assert err.value.status_code == 409 and not converts.get(db, job["id"])["delete_source"]
-    assert converts.request(db, "pc:comfyui", b)["id"] == job["id"]  # without deleting, it is the same conversion
 
 
 def test_hugging_face_link_survives_the_source_row_being_dropped(db):
