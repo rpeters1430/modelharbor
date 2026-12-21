@@ -108,7 +108,7 @@ def test_family_folders_follow_the_base_model():
     assert browse.folder_for("Checkpoint", "UNet", "Krea 2 Turbo") == "diffusion_models/Krea2"
     assert browse.folder_for("LORA", None, "Flux.1 Krea") == "loras/Flux"
     assert browse.folder_for("LORA", None, "Pony V7") == "loras/PonyV7"
-    assert browse.folder_for("Checkpoint", "Model", "MOSS Image") == "checkpoints/MOSS"
+    assert browse.folder_for("Checkpoint", "Model", "MOSS Image") == "diffusion_models/MOSS"  # MOSS ships diffusion-only
     assert browse.folder_for("Checkpoint", "Diffusion Model", "MOSS Image") == "diffusion_models/MOSS"
     assert browse.folder_for("Checkpoint", "VAE", "SDXL 1.0") == "vae"  # no family folders for VAEs
     assert browse.folder_for("LORA", None, "Other") == browse.folder_for("LORA", None, None) == "loras"
