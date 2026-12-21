@@ -389,3 +389,35 @@ def test_download_worker_reports_error_on_malformed_job():
 
     assert download_worker.process_one(Session(), "http://s", "tok", "pc", [], "http://o") is True
     assert posted and posted[0][1]["error"]
+
+def test_update_all_queues_each_file_once_and_reports_what_it_skipped(tmp_path, monkeypatch):
+    import os
+    os.environ.setdefault("MODELHARBOR_AGENT_TOKEN", "test-token")
+    from contextlib import closing
+    from fastapi.testclient import TestClient
+    from backend.app import main
+    monkeypatch.setattr(main, "DB", tmp_path / "updates.sqlite3")
+    monkeypatch.setattr(main, "TOKEN", "test-token")
+    client, auth = TestClient(main.app), {"X-ModelHarbor-Token": "test-token"}
+    with closing(main.connect()) as db, db:
+        rows = [("pc:comfyui", "C:/m/cool.safetensors", "1:5", OLD_SHA),            # has an update
+                ("pc:comfyui", "C:/m/Pony/cool.safetensors", "1:5", OLD_SHA),       # a hard link of it
+                ("pc:comfyui", "C:/m/up_to_date.safetensors", "1:6", "c" * 64)]
+        for device, path, file_id, sha in rows:
+            db.execute("""INSERT INTO models (device,path,name,kind,size_bytes,modified_ns,file_id,sha256)
+                VALUES (?,?,?,'lora',5,1,?,?)""", (device, path, path.rsplit("/", 1)[1], file_id, sha))
+        civitai_update(db)
+        # A hand-linked file whose update Civitai published without a hash can't be fetched safely.
+        db.execute("""INSERT INTO models (device,path,name,kind,size_bytes,modified_ns,sha256)
+            VALUES ('pc:comfyui','C:/m/nohash.safetensors','nohash.safetensors','lora',5,1,?)""", ("d" * 64,))
+        db.execute("""INSERT INTO civitai_files (sha256,found,checked_at,model_id,version_id,model_name,version_name,
+            latest_version_id,latest_version_name,latest_file) VALUES (?,1,0,8,20,'X','v1','21','v2',NULL)""", ("d" * 64,))
+    result = client.post("/api/downloads/update-all", headers=auth)
+    assert result.status_code == 202
+    body = result.json()
+    # One job for the file, through either of its names.
+    assert len(body["queued"]) == 1 and body["queued"][0]["path"] in ("C:/m/cool.safetensors", "C:/m/Pony/cool.safetensors")
+    assert [(s["name"], "hash" in s["reason"]) for s in body["skipped"]] == [("nohash.safetensors", True)]
+    # Pressing it again queues nothing new: the active job is returned.
+    again = client.post("/api/downloads/update-all", headers=auth).json()
+    assert [j["id"] for j in again["queued"]] == [body["queued"][0]["id"]]

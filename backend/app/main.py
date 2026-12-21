@@ -674,6 +674,14 @@ def create_download(payload: DownloadRequest, x_modelharbor_token: str | None = 
         with db:
             return downloads.create(db, payload.device, payload.path)
 
+@app.post("/api/downloads/update-all", status_code=202)
+def update_all_downloads(x_modelharbor_token: str | None = Header(default=None)):
+    """Queue a download of every available update, as if each model's Download update button was pressed."""
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        with db:
+            return downloads.update_all(db, _unreachable_runtimes(db))
+
 @app.get("/api/downloads")
 def list_downloads(x_modelharbor_token: str | None = Header(default=None)):
     authorize(x_modelharbor_token)

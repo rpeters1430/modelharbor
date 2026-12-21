@@ -29,6 +29,10 @@ Open a model with **⬆ Update** in the dashboard and press **Download update**.
 - A file linked by hand to different contents (your own conversion, say) is **not** deleted automatically, because the update is in the original format. **Delete old version** appears for it instead, and also after an automatic delete that failed; nothing is deleted until you confirm.
 - Ollama needs no cleanup, because a pull replaces the old build.
 
+### Update all
+
+**Update all** (in the Updates card on Overview, and in the Library while the Updates filter is on) queues a download for every model with an update, after one confirmation. Each file is queued once, even when it has several hard-linked names, and a file that already has a download in progress is left alone. Lemonade and LM Studio models are skipped, because those servers keep their own copies, and so is any update the NAS can't fetch with a verified hash (a Civitai version without a matching file, for example). The dashboard lists what was skipped and why. Models on an LLM server the agent can't reach right now aren't included. Everything else works as for a single **Download update**, including replacing the old file once the new one is verified.
+
 ### Download tokens
 
 Some downloads need an account: gated or private Hugging Face models, and some Civitai models. Enter the tokens once, in the dashboard's **Tokens ⚙** (top right). The NAS keeps them encrypted, uses the Hugging Face token to read gated files' SHA-256, and sends the PC's agent the right token with each download. Nothing needs setting on the PCs. See [Where each token goes](TOKENS.md), including the LLM servers that need their own token.
@@ -86,7 +90,16 @@ For a pasted Hugging Face link, the **★ Recommended** file changes with **Save
 
 ## Deleting files from a PC
 
-Open a ComfyUI file and press **Delete from <PC>…**. The confirmation lists every path. Copies that are hard links of the same file (a family folder next to the loose file) are deleted together, because deleting only one would free no space. The agent re-checks the SHA-256 first and deletes nothing if the file changed. Preview images and `.metadata.json`/`.civitai.info` files with the same name go too. Set `"deletes_enabled": false` in `agent.json` to turn this off on a PC.
+Open a ComfyUI file and press **Delete from <PC>…**. The confirmation lists every path. Copies that are hard links of the same file (a family folder next to the loose file) are deleted together, because deleting only one would free no space. The agent re-checks the SHA-256 first and deletes nothing if the file changed. Preview images and `.metadata.json`/`.civitai.info` files with the same name go too, unless another model file with that name is still in the folder (`a.ckpt` next to `a.safetensors`): those files belong to it as well, so they stay. Set `"deletes_enabled": false` in `agent.json` to turn this off on a PC.
+
+## Storage and cleanup
+
+The **Storage** tab shows how much space your models use on each PC and by model type, and where you could get some back:
+
+- **Duplicate copies**: ComfyUI and llama.cpp files on the same PC with the same SHA-256 under different paths. Hard links (the same file under two names) are not duplicates and aren't counted, because deleting one frees nothing. Each group shows the space wasted; **Keep only this** deletes the other copies, and **Delete N extra copies** keeps the oldest copy in every group. Nothing is deleted before you confirm the list of paths. Deletes go through the PC's agent as above: it re-checks each file's hash first, and a PC with deletes turned off refuses them.
+- **Space you could get back**: the 16- and 32-bit diffusion models and text encoders that [int8 conversion](#converted-files) would roughly halve, with a shortcut to the Convert tab, and your largest models.
+
+Read-only (viewer) tokens see the figures but not the delete buttons.
 
 ## Unmatched files and auto-matching
 
