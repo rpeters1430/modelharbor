@@ -21,6 +21,9 @@ FAMILY_FOLDERS = (("PonyV7", r"pony v7"), ("Pony", r"pony"), ("SD15", r"sd 1"), 
                   ("SDXL", r"sdxl|illustrious|noobai"), ("SD3", r"sd ?3"), ("Krea2", r"krea 2"), ("Flux", r"flux"), ("Qwen", r"qwen"),
                   ("Wan", r"wan"), ("LTX", r"ltx"), ("Hunyuan", r"hunyuan"), ("MOSS", r"moss"), ("ZImage", r"z ?image"))
 FAMILY_PARENTS = {"checkpoints", "loras", "diffusion_models", "controlnet"}
+# Families whose Civitai "Checkpoint" files hold only the diffusion model (no VAE or text encoder),
+# whatever file type Civitai gives them. ComfyUI loads those from diffusion_models, not checkpoints.
+DIFFUSION_ONLY_FAMILIES = {"MOSS"}
 CURSOR = re.compile(r"^[A-Za-z0-9|:._-]{1,200}$")
 MAX_VERSIONS = 8
 # Hugging Face listing filters. "lora" alone is mostly LLM adapters, so LoRAs are paired with a pipeline tag.
@@ -84,6 +87,8 @@ def local_shas(db):
 def folder_for(model_type, file_type, base_model=None):
     folder = FILE_FOLDERS.get(file_type) or TYPE_FOLDERS.get(model_type) or "checkpoints"
     family = next((name for name, start in FAMILY_FOLDERS if re.match(start, (base_model or "").lower())), None)
+    if folder == "checkpoints" and family in DIFFUSION_ONLY_FAMILIES:
+        folder = "diffusion_models"
     return f"{folder}/{family}" if family and folder in FAMILY_PARENTS else folder
 
 def valid_folder(folder):
