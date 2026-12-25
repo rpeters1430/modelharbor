@@ -54,6 +54,8 @@ def _safe_name(value):
     if not isinstance(value, str) or len(value) > 512:
         return None
     value = value.strip().replace("\\", "/")
+    if "\n" in value or "\r" in value:  # a note that ends with a file name
+        return None
     if not value or value.startswith("/") or ".." in value.split("/"):
         return None
     if not value.lower().endswith(EXTENSIONS):
@@ -163,11 +165,13 @@ def extract_node_types(data):
     if not isinstance(data, dict):
         return []
     raw = []
+    subgraph_ids = set()  # a subgraph is used as a node whose type is its id
     raw.extend(_iter_ui_node_types(data.get("nodes")))
     definitions = data.get("definitions")
     if isinstance(definitions, dict) and isinstance(definitions.get("subgraphs"), list):
         for subgraph in definitions["subgraphs"]:
             if isinstance(subgraph, dict):
+                subgraph_ids.add(str(subgraph.get("id") or ""))
                 raw.extend(_iter_ui_node_types(subgraph.get("nodes")))
     graph = data.get("prompt", data)
     if isinstance(graph, dict):
@@ -179,6 +183,8 @@ def extract_node_types(data):
                 raw.append((node_type, None, None))
     nodes = {}
     for node_type, cnr_id, aux_id in raw:
+        if node_type in subgraph_ids:
+            continue
         if node_type not in nodes:
             entry = {"type": node_type}
             if cnr_id:

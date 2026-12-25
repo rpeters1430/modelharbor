@@ -11,6 +11,8 @@ MANAGER_NODE_MAP_URL = "https://raw.githubusercontent.com/ltdrdata/ComfyUI-Manag
 CACHE_TTL = 6 * 3600
 _NODE_MAP_CACHE = {"ts": 0.0, "map": {}}
 STALE_SECONDS = 3600
+# Built into ComfyUI's interface: never in /object_info, and no extension is needed for them.
+FRONTEND_NODES = {"Note", "MarkdownNote", "Reroute", "PrimitiveNode"}
 
 
 def ensure_tables(db):
@@ -112,7 +114,7 @@ def audit_nodes(db, device, workflow_nodes, get=fetch):
 
     for item in workflow_nodes:
         node_type = item.get("type") if isinstance(item, dict) else str(item)
-        if not node_type:
+        if not node_type or node_type in FRONTEND_NODES:
             continue
         cnr_id = item.get("cnr_id") if isinstance(item, dict) else None
         aux_id = item.get("aux_id") if isinstance(item, dict) else None

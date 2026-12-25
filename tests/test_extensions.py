@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -182,3 +183,27 @@ def test_backend_extension_audit_and_job_lifecycle(tmp_path, monkeypatch):
         "note": "Installed. Restart ComfyUI to load the new nodes.",
     }).json()
     assert done["state"] == "done"
+
+
+def test_notes_and_subgraphs_are_not_missing_extensions_or_models():
+    from backend.app import workflow_audit
+    note = "## Models\n- some_model.safetensors"
+    data = {"nodes": [{"type": "MarkdownNote", "widgets_values": [note]}, {"type": "Reroute"},
+                      {"type": "c291ceec-b98f-4751-9d0b-7bc288f27b30"}],
+            "definitions": {"subgraphs": [{"id": "c291ceec-b98f-4751-9d0b-7bc288f27b30",
+                                           "nodes": [{"type": "MissingNode"}]}]}}
+    assert workflow_scan.extract_node_types(data) == [{"type": "MissingNode"}]
+    assert workflow_scan.extract_dependencies(data) == []
+    assert workflow_audit.extract_dependencies(data) == []
+
+    db = sqlite3.connect(":memory:")
+    extensions.ensure_tables(db)
+    extensions.save_inventory(db, "pc:comfyui", [], ["KSampler"])
+    catalogue = json.dumps({"https://github.com/someone/unrelated-pack": [["MarkdownNote"], {}]})
+    extensions._NODE_MAP_CACHE.update(ts=0.0, map={})
+    try:
+        found = extensions.audit_nodes(db, "pc", workflow_audit.extract_node_types(data), get=lambda url: catalogue)
+    finally:
+        extensions._NODE_MAP_CACHE.update(ts=0.0, map={})
+    assert found["missing_extensions"] == []
+    assert found["unrecognized_nodes"] == ["MissingNode"]
