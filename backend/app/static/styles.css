@@ -242,3 +242,5 @@
 .bench-tps{font-size:14px;font-weight:700;color:#7ef0be;white-space:nowrap}
 
 .storage-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}.storage-pc{border:1px solid #2b3956;background:#1c2740;border-radius:12px;padding:15px}.storage-pc h3{margin:0 0 4px;font-size:15px;overflow-wrap:anywhere}.storage-pc .type-line{margin:12px 0 6px}.storage-pc .storage-sub{margin-top:14px;font-size:11px;color:#8294ff;letter-spacing:1px;font-weight:700}.storage-group{border:1px solid #2b3956;background:#1c2740;border-radius:12px;padding:13px;display:grid;gap:8px}.storage-copy{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;overflow-wrap:anywhere}.storage-copy span{flex:1;min-width:0}.storage-copy .keep{flex:0 0 auto;color:#70e3b2;font-size:11px}.storage-copy .repo-action{margin-left:auto}#stat-update-all,#update-all{display:block;margin-top:6px;padding:0;font-size:12px}
+
+.vision-ready{color:#93efc6;font-size:13px;margin:8px 0;overflow-wrap:anywhere}

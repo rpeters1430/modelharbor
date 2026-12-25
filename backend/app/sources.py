@@ -489,7 +489,8 @@ def annotate(db, records):
             url = "https://huggingface.co/" + quote(repo, safe="/")
             record["source"] = {"provider": "huggingface", "model_name": repo, "version_name": variant,
                                 "trained_words": [], "url": url, "reported_by": "lemonade"}
-            if record.get("update_available"):
+            # The column was added as TEXT, so SQLite returns "0" or "1", and "0" is truthy.
+            if str(record.get("update_available")) in ("1", "True"):
                 record["update"] = {"provider": "lemonade", "version_name": "Newer commit on Hugging Face", "url": url}
         local_tw = record.get("trigger_words")
         if isinstance(local_tw, str) and local_tw.startswith("["):

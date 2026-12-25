@@ -75,6 +75,20 @@ def _loaded_models(session, base_url):
     return loaded
 
 
+def _vision(item, labels):
+    """{"state": "ready" | "missing", "file": name or None} for a vision model, None for a text-only one.
+
+    The "vision" label is not proof: Lemonade can set it on a model registered without its projector (mmproj),
+    and that model cannot read images. So this reports the file itself."""
+    checkpoints = item.get("checkpoints") if isinstance(item.get("checkpoints"), dict) else {}
+    projector = checkpoints.get("mmproj")
+    if not isinstance(projector, str) or not projector:
+        return {"state": "missing", "file": None} if "vision" in labels else None
+    present = next((c.get("present") for c in item.get("checkpoint_status") or []
+                    if isinstance(c, dict) and c.get("type") == "mmproj"), True)
+    return {"state": "ready" if present else "missing", "file": re.split(r"[:/\\]", projector)[-1][:200]}
+
+
 def _build_runtime_meta(item, name, recipe, loaded_map):
     labels = [str(x) for x in (item.get("labels") or []) if isinstance(x, str)]
     opts = dict(item.get("recipe_options") if isinstance(item.get("recipe_options"), dict) else {})
@@ -97,6 +111,7 @@ def _build_runtime_meta(item, name, recipe, loaded_map):
         "model_name": name,
         "recipe": recipe,
         "labels": labels or None,
+        "vision": _vision(item, lower_labels),
         "context_length": ctx_size or parsed["context_length"],
         "max_context_length": max_ctx if isinstance(max_ctx, int) and not isinstance(max_ctx, bool) and max_ctx > 0 else None,
         "thinking": parsed["thinking"] or "auto",

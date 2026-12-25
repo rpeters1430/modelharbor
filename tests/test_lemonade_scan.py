@@ -109,3 +109,33 @@ def test_server_queues_lemonade_deletes_and_checks_settings(tmp_path):
     assert db.execute("SELECT COUNT(*) FROM models WHERE name='m'").fetchone()[0] == 0
     with pytest.raises(HTTPException, match="no context length"):
         llm_config.create(db, "pc:lemonade", "lemonade://speech", context_length=4096)
+
+
+def test_vision_status_follows_the_file_and_not_the_label():
+    vision = lambda **item: _build_runtime_meta(item, "m", "llamacpp", {})["vision"]
+    files = {"main": "o/r:m.gguf", "mmproj": "o/r:mmproj-f16.gguf"}
+    status = lambda present: [{"type": "main", "present": True}, {"type": "mmproj", "present": present}]
+    assert vision(checkpoints=files, checkpoint_status=status(True)) == {"state": "ready", "file": "mmproj-f16.gguf"}
+    assert vision(checkpoints=files, checkpoint_status=status(False))["state"] == "missing"
+    assert vision(labels=["vision"], checkpoints={"main": "o/r:m.gguf"}) == {"state": "missing", "file": None}
+    assert vision(labels=["chat"]) is None
+
+
+def test_only_a_model_with_an_update_is_marked_as_updatable(tmp_path):
+    import os, subprocess, sys
+    # A fresh process: the app reads its database path when it is imported.
+    code = """
+from fastapi.testclient import TestClient
+from backend.app.main import app
+h = {"X-ModelHarbor-Token": "t"}
+model = lambda name, update: {"device": "pc:lemonade", "name": name, "path": "lemonade://" + name, "kind": "lemonade/llamacpp", "size_bytes": 1,
+                              "modified_ns": 0, "checkpoint": "o/r:" + name + ".gguf", "update_available": update}
+with TestClient(app) as client:
+    r = client.post("/api/inventory", headers=h, json={"device": "pc:lemonade", "models": [model("old", True), model("new", False)]})
+    assert r.status_code == 200, r.text
+    found = {m["name"]: bool(m.get("update")) for m in client.get("/api/models", headers=h).json()}
+assert found == {"old": True, "new": False}, found
+"""
+    env = {**os.environ, "MODELHARBOR_DB": str(tmp_path / "t.sqlite3"), "MODELHARBOR_AGENT_TOKEN": "t", "MODELHARBOR_SOURCE_CHECKS": "0"}
+    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr

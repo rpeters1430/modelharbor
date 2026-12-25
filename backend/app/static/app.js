@@ -419,6 +419,14 @@ $("repo-filter").addEventListener("input",displayRepoFiles);
 const isLlmServer=m=>m.kind.startsWith("lemonade/")||m.kind.startsWith("lmstudio/")||m.kind.startsWith("unsloth/");
 const isUnmatched=m=>(!!m.sha256||isLlmServer(m))&&!m.source&&!m.hard_link&&!m.kind.startsWith("ollama/")&&!m.match_ignored;
 const modelSize=m=>(m.runtime_meta?.size_estimated?"~":"")+fmt(m.size_bytes);
+// Vision status of a Lemonade model: "ready", "missing" (it can't read images until its mmproj file is there), or null.
+// The agent reports the file itself. A model added without one may carry no hint but its name.
+const VISION_NAME=/(?:^|[^a-z])(?:vl|vision|llava|pixtral|minicpm-v|smolvlm|internvl|moondream)(?![a-z])/i;
+function visionState(m){
+ const meta=m.runtime_meta||{};
+ if(meta.runtime!=="lemonade"||meta.recipe!=="llamacpp"||!("vision" in meta))return null;
+ return meta.vision?meta.vision.state:VISION_NAME.test(m.name)?"missing":null;
+}
 function modelRow(m){
  const b=text("button","","model");b.type="button";b.append(text("span","◈","glyph"));
  const info=text("span","","model-text");
@@ -432,6 +440,8 @@ function modelRow(m){
   const th=m.runtime_meta.thinking;
   pills.append(text("span",th==="on"?"Thinking on":th==="off"?"Thinking off":"Thinking","pill "+(th==="off"?"pill-muted":"pill-thinking")));
  }
+ const vision=visionState(m);
+ if(vision)pills.append(text("span",vision==="ready"?"✓ Vision":"Vision file missing","pill "+(vision==="ready"?"pill-verified":"pill-warn")));
  if(m.source)pills.append(text("span","✓ "+providerName(m.source.provider),"pill pill-verified"));
  if(m.update)pills.append(text("span","⬆ Update","pill pill-update"));
  if(isUnmatched(m))pills.append(text("span","Unmatched","pill pill-warn"));
@@ -879,12 +889,41 @@ function renderOllama(m){
  renderModelConfigEditor(m,box,{label:"Ollama",isLoaded:!!meta.loaded,defaultCtx:8192,
   hint:meta.loaded?"Updates num_ctx in place via Ollama /api/create and reloads the active model.":"Updates this model's default num_ctx in place via Ollama /api/create."});
 }
+function renderLemonadeVision(m,box){
+ const state=visionState(m);if(!state)return;
+ if(state==="ready"){box.append(text("p","✓ Can read images. Vision file downloaded: "+(m.runtime_meta.vision.file||"mmproj"),"vision-ready"));return;}
+ box.append(text("p","⚠ Can't read images yet: its vision file (mmproj) is not downloaded. It still works for text.","companion-warning"));
+ // Downloading the same file again fetches only what is missing, as long as it lands on this same model.
+ const match=/^([\w.-]+\/[\w.-]+):([^\\/:]+\.gguf)$/i.exec(m.checkpoint||"");
+ if(readOnly||!match||listedName("lemonade",lemonadeModelName(match[1],match[2]))!==listedName("lemonade",m.name)){
+  box.append(text("p","Add the vision file in Lemonade, or download the model again from Browse.","muted"));return;}
+ const b=text("button","Download vision file","repo-action"),status=text("p","","muted");b.type="button";box.append(b,status);
+ b.addEventListener("click",async()=>{
+  b.disabled=true;status.textContent="Asking the PC's agent…";
+  const showing=()=>$("detail-dialog").open&&currentModel&&currentModel.device===m.device&&currentModel.path===m.path;
+  try{
+   let job=await apiRequest("/api/downloads/new","POST",{agent:m.device.replace(/:lemonade$/,""),provider:"lemonade",repository:match[1],remote_path:match[2]});
+   while(job&&(job.state==="queued"||job.state==="running")){
+    if(!showing())return;
+    status.textContent=job.state==="queued"?"Waiting for the PC's agent…":"Lemonade is downloading what is missing…";
+    await new Promise(r=>setTimeout(r,3000));job=(await apiRequest("/api/downloads")).find(x=>x.id===job.id);}
+   if(!job||job.state==="failed"){status.textContent="Not downloaded: "+(job?.error||"the job is gone");b.disabled=false;return;}
+   status.textContent="Downloaded. Checking the model again…";
+   for(let i=0;i<20&&showing();i++){  // the agent rescans after a download
+    await new Promise(r=>setTimeout(r,3000));await refresh();
+    const fresh=models.find(x=>x.device===m.device&&x.path===m.path);
+    if(fresh&&visionState(fresh)==="ready"){if(showing())details(fresh);return;}
+   }
+   status.textContent="The download finished, but Lemonade still lists no vision file. The repository may not have one.";b.disabled=false;
+  }catch(err){status.textContent=err.message;b.disabled=false;}
+ });
+}
 function renderLemonade(m){
  const box=$("runtime-box"),meta=m.runtime_meta||{},labels=Array.isArray(meta.labels)?meta.labels:[];
  box.append(text("h3","Lemonade","section-title"));
  const info=[meta.loaded?"Loaded":"Not loaded",meta.recipe?"Recipe: "+meta.recipe:"",labels.length?"Labels: "+labels.join(", "):""].filter(Boolean).join(" · ");
  if(info)box.append(text("p",info,"muted"));
- if(labels.includes("vision"))box.append(text("p","Can read images (vision model).","muted"));
+ renderLemonadeVision(m,box);
  if(meta.config_editable===false)return;  // speech and image models have no context length
  renderModelConfigEditor(m,box,{label:"Lemonade",isLoaded:!!meta.loaded,defaultCtx:8192,alwaysLoads:true,
   applyLabel:meta.loaded?"Save & reload":"Save & load",
@@ -1094,13 +1133,17 @@ function newDownloadStatus(j){
  if(j.state==="running"&&j.provider==="lemonade")return "Lemonade is downloading "+(j.bytes_done?fmt(j.bytes_done)+(j.size_bytes?" of "+fmt(j.size_bytes):"")+" ":"")+"then loading "+j.file_name+"…";
  if(j.state==="running")return "Downloading "+fmt(j.bytes_done)+(j.size_bytes?" of "+fmt(j.size_bytes):"")+"…";
  if(j.state==="done"&&j.provider==="ollama")return "✓ In Ollama as "+j.file_name;
- if(j.state==="done"&&j.provider==="lemonade")return "✓ In Lemonade as "+j.file_name.replace(/^user\./,"");
+ if(j.state==="done"&&j.provider==="lemonade")return "✓ In Lemonade as "+j.file_name.replace(/^user\./,"")+lemonadeVisionNote(j);
  if(j.state==="done"&&j.provider==="llamacpp")return /^mmproj-/i.test(j.file_name)?"✓ Verified; vision projector for "+j.file_name.replace(/^mmproj-|\.gguf$/gi,""):"✓ Verified and in llama.cpp as "+j.file_name.replace(/\.gguf$/i,"");
  if(j.state==="done"&&j.provider==="lmstudio")return "✓ Downloaded by LM Studio (not hash verified)";
  if(j.state==="done"&&j.provider==="unsloth")return /mmproj/i.test(j.file_name)?"✓ Vision projector downloaded by Unsloth (not hash verified)":"✓ Downloaded by Unsloth (not hash verified)";
  if(j.state==="done"&&j.provider.startsWith("lmstudio-"))return "✓ LM Studio "+j.provider.slice("lmstudio-".length)+" request finished";
  if(j.state==="done")return "✓ Downloaded and verified: "+shortPath(j.result_path);
  return "Download failed: "+(j.error||"unknown error");
+}
+function lemonadeVisionNote(j){
+ const m=models.find(x=>x.device===j.device&&listedName("lemonade",x.name)===listedName("lemonade",j.file_name)),state=m&&visionState(m);
+ return state==="ready"?" · vision file included, can read images":state==="missing"?" · vision file missing: open the model to download it":"";
 }
 function isOllamaCompatiblePath(path){
  const filename=(path||"").split("/").pop()||"";
@@ -1121,6 +1164,11 @@ function lemonadeModelName(repository,path){
  const parts=[owner,stem];if(!stem.toLowerCase().startsWith(model.toLowerCase().replace(/-gguf$/,"")))parts.splice(1,0,model);
  const name=parts.join("-").replace(/[^A-Za-z0-9._-]+/g,"-").replace(/^[-._]+|[-._]+$/g,"");
  return "user."+(name.slice(0,150).replace(/[-._]+$/,"")||"model");
+}
+// The vision projector the agent downloads with a Lemonade model (mirrors download_worker.lemonade_projector).
+function lemonadeProjector(files){
+ const order=["f16","bf16","q8_0","f32"],rank=f=>{const i=order.findIndex(t=>new RegExp("(?<![a-z0-9])"+t+"(?![a-z0-9])").test(f.path.toLowerCase()));return i<0?order.length:i;};
+ return files.filter(f=>!f.path.includes("/")&&isProjectorPath(f.path)).sort((a,b)=>rank(a)-rank(b)||(a.path<b.path?-1:1))[0]||null;
 }
 // Lemonade registers "user.X" but lists the model as "X".
 const listedName=(runtime,name)=>runtime==="lemonade"?name.toLowerCase().replace(/^user\./,""):name.toLowerCase();
@@ -1198,7 +1246,7 @@ function fileRow(label,onPc,ref,request,f={},behavior={}){
  const show=j=>{
   if(!j){status.textContent="";button.hidden=false;return;}
   status.textContent=newDownloadStatus(j);button.hidden=j.state!=="failed";button.textContent=j.state==="failed"?"Retry download":"Download";
-  if(j&&j.state==="done"&&["lmstudio","unsloth","llamaserver"].includes(j.provider))refresh();
+  if(j&&j.state==="done"&&["lmstudio","unsloth","llamaserver","lemonade"].includes(j.provider))refresh();
   if((j.state==="queued"||j.state==="running")&&j.source_ref===currentRef())setTimeout(async()=>{
    if(view!=="browse"||j.source_ref!==currentRef())return;
    try{show((await apiRequest("/api/downloads")).find(x=>x.id===j.id));}catch(_){}
@@ -1455,6 +1503,14 @@ function hfInspectCard(data){
    hfRequest(pf),pf,{isAllowed:hfBehavior(pf).isAllowed}));
  };
  folderSelect.addEventListener("change",renderPrimary);renderPrimary();
+ // Say before the download whether Lemonade will get a working vision model.
+ const visionNote=text("p","","model-sub");
+ const paintVision=()=>{
+  const projector=lemonadeProjector(data.files),visual=projector||VISION_NAME.test(data.repository);
+  visionNote.hidden=folderSelect.value!=="lemonade"||!visual;
+  visionNote.textContent=projector?"👁 Vision model: its vision file ("+projector.path+(projector.size_bytes?", "+fmt(projector.size_bytes):"")+") is downloaded with it, so it can read images.":"⚠ This repository has no vision file (mmproj), so in Lemonade this model can only handle text.";
+ };
+ folderSelect.addEventListener("change",paintVision);paintVision();
  const toggle=text("button","Browse all "+data.files.length+" repository files ▾","repo-action");toggle.type="button";
  const files=text("div","","browse-versions");files.hidden=true;
  toggle.addEventListener("click",()=>{
@@ -1468,7 +1524,7 @@ function hfInspectCard(data){
    hfRequest(f),f,hfBehavior(f)));
  });
  const link=document.createElement("a");link.href=data.url;link.target="_blank";link.rel="noopener noreferrer";link.textContent="Open on Hugging Face ↗";link.className="model-sub";
- info.append(title,meta,capabilitiesBox(data.capabilities),ctxRow,folderRow,primaryBox,toggle,link);card.append(info,files);return card;
+ info.append(title,meta,capabilitiesBox(data.capabilities),ctxRow,folderRow,visionNote,primaryBox,toggle,link);card.append(info,files);return card;
 }
 // Trending GGUF models, each with the file that suits the llama.cpp PC best (llamaserver.picks).
 function llamaPickCard(item,runtime){
