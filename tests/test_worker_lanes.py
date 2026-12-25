@@ -16,10 +16,11 @@ def test_lanes_split_long_jobs_from_quick_ones(monkeypatch):
     lanes = agent.worker_lanes({"server": "http://nas", "device": "pc"}, "t")
     labels = {name: [label for label, _ in steps] for name, steps in lanes.items()}
     assert labels == {"scan": ["Scan request"], "control": ["Delete", "Cleanup", "Model config"], "hashes": ["Hash job"],
-                      "downloads": ["Download"], "converts": ["Conversion"], "benchmarks": ["Benchmark"]}
+                      "downloads": ["Download"], "converts": ["Conversion"], "extensions": ["Extension"],
+                      "benchmarks": ["Benchmark"]}
     off = agent.worker_lanes({"server": "http://nas", "device": "pc", "downloads_enabled": False,
                               "converts_enabled": False, "deletes_enabled": False, "benchmarks_enabled": False,
-                              "config_edits_enabled": False}, "t")
+                              "config_edits_enabled": False, "extensions_enabled": False}, "t")
     assert {name: [label for label, _ in steps] for name, steps in off.items()} == {
         "scan": ["Scan request"], "hashes": ["Hash job"]}
 
