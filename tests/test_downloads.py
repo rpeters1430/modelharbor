@@ -235,7 +235,9 @@ def test_cleanup_cut_off_by_a_restart_can_be_retried(db):
 def test_lemonade_model_names_the_exact_gguf_file():
     assert downloads.lemonade_model("unsloth/Qwen3-8B-GGUF", "Qwen3-8B-Q4_K_M.gguf") == (
         "user.unsloth-Qwen3-8B-Q4_K_M", "unsloth/Qwen3-8B-GGUF:Qwen3-8B-Q4_K_M.gguf")
-    assert downloads.lemonade_model("o/r", "sub/model.iq3_xs.gguf") == ("user.o-r-model.iq3_xs", "o/r:model.iq3_xs.gguf")
+    assert downloads.lemonade_model("o/r", "model.iq3_xs.gguf") == ("user.o-r-model.iq3_xs", "o/r:model.iq3_xs.gguf")
+    with pytest.raises(HTTPException, match="subfolder"):  # Lemonade can't find it there
+        downloads.lemonade_model("o/r", "sub/model.gguf")
     # Two uploaders' identically named files stay distinct models.
     assert downloads.lemonade_model("a/Qwen3-8B-GGUF", "Qwen3-8B-Q4_K_M.gguf")[0] != downloads.lemonade_model("b/Qwen3-8B-GGUF", "Qwen3-8B-Q4_K_M.gguf")[0]
     for bad in ("model.safetensors", "mmproj-model-f16.gguf", "model-00001-of-00002.gguf"):
@@ -306,6 +308,45 @@ def test_pull_lemonade_reports_errors_and_skips_load_when_disabled():
         pull_lemonade(load_fails, "http://x", LEMONADE_JOB, lambda d: None)
     with pytest.raises(ValueError, match="Unsafe"):
         pull_lemonade(LemonadeSession(), "http://x", {"file_name": "user.x", "url": "o/r:x.safetensors"}, lambda d: None)
+
+
+class LemonadeRepo(LemonadeSession):
+    """A Lemonade that knows the repository's files and which models are loaded."""
+    def __init__(self, *responses, projectors=(), variants=200, loaded=()):
+        super().__init__(*responses)
+        self.projectors, self.variants, self.loaded = list(projectors), variants, loaded
+    def get(self, url, **kwargs):
+        if url.endswith("/pull/variants"):
+            assert kwargs["params"] == {"checkpoint": "o/r"}
+            return LemonadeResponse(status=self.variants, body={"mmproj_files": self.projectors})
+        if url.endswith("/health"):
+            return LemonadeResponse(body={"all_models_loaded": [{"model_name": n} for n in self.loaded]})
+        return LemonadeResponse(body={})
+
+def test_pull_lemonade_brings_the_vision_projector_and_repairs_an_old_registration():
+    ok = lambda: LemonadeResponse(body={"status": "success"}, content_type="application/json")
+    session = LemonadeRepo(ok(), ok(), ok(), ok(), loaded=["o-r-model-Q8_0"],  # listed without "user."
+                           projectors=["m.mmproj-Q8_0.gguf", "m.mmproj-bf16.gguf", "m.mmproj-f16.gguf"])
+    pull_lemonade(session, "http://x", LEMONADE_JOB, lambda d: None)
+    model = {"model_name": "user.o-r-model-Q8_0", "checkpoint": "o/r:model-Q8_0.gguf", "recipe": "llamacpp",
+             "mmproj": "m.mmproj-f16.gguf", "vision": True}
+    assert session.calls == [("http://x/api/v1/models/register", model), ("http://x/api/v1/pull", {**model, "stream": True}),
+                             ("http://x/api/v1/unload", {"model_name": "user.o-r-model-Q8_0"}),
+                             ("http://x/api/v1/load", {"model_name": "user.o-r-model-Q8_0"})]
+
+def test_pull_lemonade_needs_the_file_list_except_on_an_older_lemonade():
+    failing = LemonadeRepo(variants=502)
+    with pytest.raises(ValueError, match="could not list the repository's files"):
+        pull_lemonade(failing, "http://x", LEMONADE_JOB, lambda d: None)
+    assert failing.calls == []  # not silently downloaded as a text-only model
+    older = LemonadeRepo(LemonadeResponse(body={"status": "success"}, content_type="application/json"), variants=404)
+    pull_lemonade(older, "http://x", LEMONADE_JOB, lambda d: None, load=False)
+    assert "mmproj" not in older.calls[0][1]
+
+def test_lemonade_job_size_counts_the_projector(db):
+    files = [{"path": "model-Q8_0.gguf", "size_bytes": 1000, "sha256": "a" * 64},
+             {"path": "mmproj-f16.gguf", "size_bytes": 200, "sha256": "b" * 64}]
+    assert downloads.create_lemonade(db, "pc", "o/r", "model-Q8_0.gguf", 1000, files)["size_bytes"] == 1200
 
 
 def test_pull_lemonade_refuses_when_the_lemonade_disk_is_full():

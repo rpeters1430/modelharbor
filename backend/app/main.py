@@ -1166,7 +1166,7 @@ def new_download(payload: NewDownload, x_modelharbor_token: str | None = Header(
                     return llamaserver.create_download(db, payload.agent, repo, payload.remote_path, files)
                 if payload.provider == "lemonade":
                     size = next(f.get("size_bytes") for f in files if f["path"] == payload.remote_path)
-                    return downloads.create_lemonade(db, payload.agent, repo, payload.remote_path, size)
+                    return downloads.create_lemonade(db, payload.agent, repo, payload.remote_path, size, files)
                 if payload.provider == "lmstudio":
                     return downloads.create_lmstudio(db, payload.agent, repo, payload.remote_path, files)
                 if payload.provider == "unsloth":

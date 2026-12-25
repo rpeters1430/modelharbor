@@ -1,4 +1,5 @@
 """Tests for the model benchmark job lifecycle and agent benchmark worker."""
+import pytest
 import os
 import sys
 from pathlib import Path
@@ -131,3 +132,21 @@ def test_benchmark_asks_each_server_for_the_name_it_knows():
                 {"runtime": "llamaserver", "model_name": "org/repo:Q4_K_M", "path": "llamaserver://org/repo:Q4_K_M"}):
         benchmark_worker.run_benchmark(Session(), job, urls)
     assert asked == ["Qwen3-8B.Q8_0", "qwen/qwen3-8b", "org/repo:Q4_K_M"]
+
+
+def test_benchmark_loads_lemonade_first_and_reports_failures():
+    calls = []
+    class Session:
+        lines = ['data: {"choices":[{"delta":{"content":"Hi"}}]}', "data: [DONE]"]
+        def get(self, url, **kw):
+            return FakeResponse(body={"all_models_loaded": []})
+        def post(self, url, **kw):
+            calls.append(url)
+            return FakeResponse(body={}) if url.endswith("/load") else FakeResponse(lines=self.lines)
+    job, session = {"runtime": "lemonade", "model_name": "m"}, Session()
+    assert benchmark_worker.run_benchmark(session, job, {"lemonade": "http://l"})["output_tokens"] == 1
+    assert calls == ["http://l/api/v1/load", "http://l/v1/chat/completions"]
+    for lines, reason in ((['data: {"error":{"message":"out of memory"}}'], "out of memory"), (["data: [DONE]"], "no text")):
+        session.lines = lines
+        with pytest.raises(ValueError, match=reason):
+            benchmark_worker.run_benchmark(session, job, {"lemonade": "http://l"})

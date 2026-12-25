@@ -353,7 +353,8 @@ def worker_lanes(cfg, token, config_path=DEFAULT_CONFIG):
             s, server, token, agent, roots, cfg.get("llamacpp_models_dir"),
             cfg.get("llamacpp_restart_command", llamacpp_scan.DEFAULT_RESTART),
             cfg.get("unsloth_url", "http://127.0.0.1:8888"), cfg.get("unsloth_enabled", False),
-            cfg.get("llamaserver_url", llamaserver_scan.DEFAULT_URL), cfg.get("llamaserver_enabled", False))))
+            cfg.get("llamaserver_url", llamaserver_scan.DEFAULT_URL), cfg.get("llamaserver_enabled", False),
+            cfg.get("lemonade_url", lemonade_scan.DEFAULT_URL), cfg.get("lemonade_enabled", True))))
     if cfg.get("downloads_enabled", True):
         control.append(("Cleanup", lambda s: download_worker.process_cleanup(s, server, token, agent, roots)))
     if cfg.get("config_edits_enabled", True):

@@ -34,11 +34,13 @@ This only prints what the agent would find; the agent itself uploads on every sy
 
 In Browse, paste a Hugging Face repository or file link, choose **Lemonade (download & load GGUF)** and click Download on a single-file `.gguf` model. ModelHarbor asks the PC's agent to call Lemonade's `/api/v1/pull` with the exact file as the checkpoint (`owner/repo:file.gguf`, recipe `llamacpp`). Lemonade downloads the file into its own Hugging Face cache, the agent reports the download's progress, and then the agent calls `/api/v1/load`.
 
+**Vision models.** A model can only read images together with its vision projector (`mmproj`). The agent asks Lemonade which projectors the repository has (`/api/v1/pull/variants`) and downloads one with the model, preferring F16. To repair a vision model that was added without its projector, download the same file again from the dashboard, or use Lemonade's `/api/v1/models/register` followed by `/api/v1/pull`; the model file itself is not downloaded twice.
+
 Models are registered under a name like `user.unsloth-Qwen3-8B-Q4_K_M`. That's the owner plus the filename, with the repository name added when the filename doesn't start with it.
 
 If the model downloads but can't be loaded (for example, not enough memory), the job shows as failed with Lemonade's message. The model stays downloaded, and you can load it from Lemonade itself.
 
-Limitations match the Ollama import: only single-file GGUF models are offered (no `mmproj` projectors or split shards), and repositories with duplicate filenames in different folders are rejected. For gated or private repositories, give Lemonade its own Hugging Face token (`HF_TOKEN` in the environment Lemonade runs in): Lemonade downloads the model itself, so the token in the dashboard's Tokens can't reach it (see [Where each token goes](TOKENS.md)).
+Limitations match the Ollama import: only single-file GGUF models are offered (no split shards, and no `mmproj` on its own), files in a subfolder of the repository are rejected because Lemonade can't find them there, and so are repositories with duplicate filenames in different folders. For gated or private repositories, give Lemonade its own Hugging Face token (`HF_TOKEN` in the environment Lemonade runs in): Lemonade downloads the model itself, so the token in the dashboard's Tokens can't reach it (see [Where each token goes](TOKENS.md)).
 
 When Lemonade listens on your network, start it with an API key so other devices can't use it.
 
@@ -48,6 +50,10 @@ When Lemonade listens on your network, start it with an API key so other devices
 - **Suggested.** For local `.gguf` files (Lemonade's `extra_models_dir` or a local path), the model is listed under **Unmatched**. Suggestions search Hugging Face using the real filename from the checkpoint path, not the model's nickname. When the model's name looks like `hf.co/owner/repo:tag`, that repository is checked first, and the file named by the tag ranks above its sibling quants. Lemonade publishes no file hash, so matches are by name and size: Lemonade rounds sizes to about 0.5%, so a "same weights" match is likely but not proven, and you confirm it before linking.
 - **By hand.** Search and **Link** from the model's details like any other file. Then use **Unlink from Hugging Face** to undo it, or **Mark as local only** for models that aren't on any site.
 
+## Delete a model
+
+Open a Lemonade model and choose **Delete from Lemonade…**. The agent checks that the model is still the inventoried one, then calls `/api/v1/delete`. Lemonade unloads it first, and keeps any file another of its models uses (an alias, or a projector shared between quants). Models that point at your own files (`extra_models_dir` or a local path) can't be deleted here.
+
 ## Aliases, hardware and disk space
 
 - **Aliases.** Lemonade often lists one file under several names (`gemma4-12b`, `extra.gemma4-12b`, `gemma4:12b`). ModelHarbor counts each file once, marks the extra names as aliases, and a link made on one name applies to all of them.
@@ -56,4 +62,4 @@ When Lemonade listens on your network, start it with an API key so other devices
 
 ## Edit context length and thinking mode
 
-During inventory sync, the agent reads each model's `recipe_options`, labels (such as `reasoning`), and loaded status from `/api/v1/health`. Open a Lemonade model in the dashboard to change its context length (`ctx_size`) and, for reasoning models using the `llamacpp` recipe, toggle thinking **On**, **Off**, or **Default** (`--reasoning on|off` in `llamacpp_args`). The agent unloads the model if it is already loaded and calls `/api/v1/load` with `save_options: true` so the settings are persisted and take effect immediately.
+During inventory sync, the agent reads each model's `recipe_options`, labels (such as `reasoning`), and loaded status from `/api/v1/health`. Open a Lemonade model in the dashboard to change its context length (`ctx_size`) and, for reasoning models using the `llamacpp` recipe, toggle thinking **On**, **Off**, or **Default** (`--reasoning on|off` in `llamacpp_args`). The agent saves the change with `/api/v1/models/{id}/options`, which leaves your other saved options alone, then unloads the model if it is loaded and loads it with the new settings. On an older Lemonade without that route it calls `/api/v1/load` with `save_options: true` and sends the options already saved along. Speech and image models have no such settings.

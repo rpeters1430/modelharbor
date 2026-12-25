@@ -238,12 +238,32 @@ def test_lemonade_collect_with_meta_and_update_config():
 
     res = lemonade_scan.update_config(sess, "http://127.0.0.1:13305", "user.Qwen3-8B", context_length=32768, thinking="off")
     assert res == {"context_length": 32768, "thinking": "off"}
-    assert sess.posts[0][0].endswith("/api/v1/unload")
-    load_url, load_body = sess.posts[1]
-    assert load_url.endswith("/api/v1/load")
-    assert load_body["save_options"] is True
-    assert load_body["ctx_size"] == 32768
-    assert "--temp 0.6" in load_body["llamacpp_args"] and "--reasoning off" in load_body["llamacpp_args"]
+    # Saved by merging, then unloaded and loaded with the saved values.
+    assert sess.posts == [
+        ("http://127.0.0.1:13305/api/v1/models/user.Qwen3-8B/options",
+         {"ctx_size": 32768, "llamacpp_args": "--temp 0.6 --reasoning off"}),
+        ("http://127.0.0.1:13305/api/v1/unload", {"model_name": "user.Qwen3-8B"}),
+        ("http://127.0.0.1:13305/api/v1/load", {"model_name": "user.Qwen3-8B"})]
+
+    # A context change alone never touches the user's own arguments, also on a Lemonade without the options route.
+    class Older(FakeLemonade):
+        def post(self, url, json=None, headers=None, timeout=20):
+            super().post(url, json)
+            return FakeResp({"error": "no route"}, 404) if url.endswith("/options") else FakeResp({"status": "ok"})
+    older = Older()
+    lemonade_scan.update_config(older, "http://127.0.0.1:13305", "user.Qwen3-8B", context_length=4096)
+    assert older.posts[0][1] == {"ctx_size": 4096}
+    assert older.posts[-1][1] == {"model_name": "user.Qwen3-8B", "ctx_size": 4096, "save_options": True,
+                                  "llamacpp_args": "--temp 0.6 --reasoning on"}
+
+    # Saved options that can't be read stop the change instead of being overwritten.
+    class Broken(FakeLemonade):
+        def get(self, url, headers=None, timeout=20):
+            return FakeResp({}, 500)
+    broken = Broken()
+    with pytest.raises(OSError):
+        lemonade_scan.update_config(broken, "http://127.0.0.1:13305", "user.Qwen3-8B", context_length=4096)
+    assert broken.posts == []
 
 
 def test_lmstudio_update_context_unloads_and_reloads():

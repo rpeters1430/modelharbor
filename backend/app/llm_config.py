@@ -82,6 +82,8 @@ def create(db, device, path, context_length=None, thinking=None):
         raise HTTPException(422, "Editing context and thinking is supported for llama.cpp, Ollama, LM Studio, and Lemonade models")
 
     meta = json_object(raw_meta)
+    if runtime == "lemonade" and meta.get("config_editable") is False:
+        raise HTTPException(422, "This Lemonade model has no context length or thinking setting")
     max_ctx = meta.get("max_context_length")
     if context_length is not None and isinstance(max_ctx, int) and not isinstance(max_ctx, bool) and max_ctx > 0:
         if context_length > max_ctx:
@@ -192,6 +194,8 @@ def _patch_inventory_meta(db, device, path, runtime, context_length, thinking):
         meta["context_length"] = context_length
         if runtime == "ollama":
             meta["configured_context_length"] = context_length
+        elif runtime == "lemonade":
+            meta["loaded"] = True  # the agent loads the model with the new settings
         elif runtime == "lmstudio":
             instances = meta.get("loaded_instances")
             # The agent reloads the model with the new context (or loads it): every instance now uses it.

@@ -1,5 +1,6 @@
 import hashlib
-from agent.lemonade_scan import collect, system_info
+import pytest
+from agent.lemonade_scan import _build_runtime_meta, collect, delete, system_info
 
 class FakeResponse:
     status_code = 200
@@ -45,3 +46,66 @@ def test_system_info_reports_the_lemonade_pcs_discrete_gpu():
     assert system_info(InfoSession(), "http://192.168.8.143:13305") == {
         "host": "192.168.8.143", "ram_bytes": 128 * 2**30, "free_bytes": 584570695680,
         "gpu": "AMD Radeon RX 9070 XT", "vendor": "amd", "vram_bytes": 16 * 2**30}
+
+
+def test_runtime_meta_reports_limits_and_only_offers_settings_that_exist():
+    llm = {"max_context_window": 262144, "recipe_options": {"ctx_size": -1}}
+    meta = _build_runtime_meta(llm, "m", "llamacpp", {"m": {"ctx_size": 42080}})
+    assert (meta["context_length"], meta["max_context_length"], meta["config_editable"]) == (42080, 262144, True)
+    assert _build_runtime_meta({}, "w", "whispercpp", {})["config_editable"] is False
+
+
+class DeleteSession:
+    def __init__(self, checkpoint="o/r:m.gguf", reply=None):
+        self.checkpoint, self.reply, self.posts = checkpoint, reply or {"status": "success"}, []
+    def get(self, url, headers, timeout):
+        response = FakeResponse()
+        response.json = lambda: {"data": [{"id": "o-r-m", "downloaded": True, "checkpoints": {"main": self.checkpoint}}]}
+        return response
+    def post(self, url, json, headers, timeout):
+        self.posts.append((url, json))
+        response = FakeResponse()
+        response.json = lambda: self.reply
+        return response
+
+def test_delete_only_removes_the_inventoried_download():
+    meta = {"model_name": "o-r-m", "checkpoint": "o/r:m.gguf"}
+    session = DeleteSession()
+    delete(session, "http://x/", meta)
+    assert session.posts == [("http://x/api/v1/delete", {"model_name": "o-r-m"})]
+    changed, local = DeleteSession("o/r:other.gguf"), DeleteSession("C:\\AI\\m.gguf")
+    with pytest.raises(ValueError, match="changed since"):
+        delete(changed, "http://x", meta)
+    with pytest.raises(ValueError, match="folder of yours"):
+        delete(local, "http://x", {"model_name": "o-r-m", "checkpoint": "C:\\AI\\m.gguf"})
+    assert changed.posts == local.posts == []
+    with pytest.raises(ValueError, match="in use"):
+        delete(DeleteSession(reply={"status": "error", "message": "in use"}), "http://x", meta)
+    gone = DeleteSession()
+    delete(gone, "http://x", {"model_name": "other", "checkpoint": "o/r:m.gguf"})  # already gone: nothing to do
+    assert gone.posts == []
+
+
+def test_server_queues_lemonade_deletes_and_checks_settings(tmp_path):
+    import sqlite3
+    from fastapi import HTTPException
+    from backend.app import deletes, llm_config
+    db = sqlite3.connect(tmp_path / "t.sqlite3")
+    db.execute("CREATE TABLE models (device TEXT, path TEXT, name TEXT, kind TEXT, sha256 TEXT, file_id TEXT, checkpoint TEXT, runtime_meta TEXT)")
+    db.execute("CREATE TABLE agent_status (device TEXT PRIMARY KEY, phase TEXT, scan_requested_at INTEGER)")
+    deletes.ensure_tables(db)
+    llm_config.ensure_tables(db)
+    for name, recipe, checkpoint in (("m", "llamacpp", "o/r:m.gguf"), ("mine", "llamacpp", "C:\\AI\\mine.gguf"),
+                                     ("speech", "whispercpp", "o/w:w.bin")):
+        db.execute("INSERT INTO models VALUES ('pc:lemonade',?,?,?,NULL,NULL,?,?)", ("lemonade://" + name, name, "lemonade/" + recipe,
+                   checkpoint, '{"config_editable":%s}' % ("true" if recipe == "llamacpp" else "false")))
+    job = deletes.request(db, "pc:lemonade", "lemonade://m")
+    assert deletes.request(db, "pc:lemonade", "lemonade://m")["id"] == job["id"]  # no duplicate
+    with pytest.raises(HTTPException, match="folder on the PC"):
+        deletes.request(db, "pc:lemonade", "lemonade://mine")
+    claimed = deletes.claim(db, "pc")
+    assert (claimed["device"], claimed["runtime_meta"]) == ("pc:lemonade", {"model_name": "m", "checkpoint": "o/r:m.gguf"})
+    assert deletes.finish(db, job["id"], "pc", None)["state"] == "done"
+    assert db.execute("SELECT COUNT(*) FROM models WHERE name='m'").fetchone()[0] == 0
+    with pytest.raises(HTTPException, match="no context length"):
+        llm_config.create(db, "pc:lemonade", "lemonade://speech", context_length=4096)

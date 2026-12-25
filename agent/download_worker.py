@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import requests
 import llamacpp_scan
 import llamaserver_scan
+import lemonade_scan
 import unsloth_scan
 from hash_worker import allowed_file
 from hash_cache import sha256_file
@@ -197,8 +198,30 @@ def _lemonade_stream(response, report_progress):
                 last = time.monotonic()
     raise ValueError("Lemonade closed the connection before the pull finished")
 
+# Projector precision to use when a repository offers several (as downloads.PROJECTOR_ORDER on the NAS).
+PROJECTOR_ORDER = ("f16", "bf16", "q8_0", "f32")
+
+def lemonade_projector(session, base, repo):
+    """The repository's vision projector (mmproj) file name, or None for a text-only model.
+
+    Lemonade downloads only the files it is told about, and a vision model without its projector loads fine
+    but cannot read images. So a failed lookup is an error, not a text-only model."""
+    response = session.get(base + "pull/variants", params={"checkpoint": repo}, headers=lemonade_headers(), timeout=60)
+    if response.status_code in (404, 405):
+        return None  # an older Lemonade without this lookup
+    if response.status_code >= 400:
+        raise ValueError("Lemonade could not list the repository's files: " + _lemonade_error(response))
+    body = response.json()
+    found = [f for f in (body.get("mmproj_files") if isinstance(body, dict) else None) or []
+             if isinstance(f, str) and SAFE_NAME.fullmatch(f)]
+    def rank(name):
+        order = next((i for i, tag in enumerate(PROJECTOR_ORDER)
+                      if re.search(rf"(?<![a-z0-9]){tag}(?![a-z0-9])", name.lower())), len(PROJECTOR_ORDER))
+        return order, name
+    return min(found, key=rank) if found else None
+
 def pull_lemonade(session, lemonade_url, job, report_progress, load=True):
-    """Ask the PC's Lemonade Server to download a Hugging Face GGUF, then load it."""
+    """Ask the PC's Lemonade Server to download a Hugging Face GGUF (and its vision projector), then load it."""
     name, checkpoint = job["file_name"], job.get("url") or ""
     if not LEMONADE_NAME.fullmatch(name or "") or not LEMONADE_CHECKPOINT.fullmatch(checkpoint):
         raise ValueError("Unsafe Lemonade model name or checkpoint")
@@ -210,9 +233,16 @@ def pull_lemonade(session, lemonade_url, job, report_progress, load=True):
         free = None  # older Lemonade: let the pull itself fail if the disk is full
     if isinstance(free, (int, float)) and job.get("size_bytes") and free < job["size_bytes"] + HEADROOM:
         raise ValueError(f"Not enough free space on the Lemonade PC ({free / 2**30:.0f} GB free)")
-    body = {"model_name": name, "checkpoint": checkpoint, "recipe": "llamacpp", "stream": True}
+    model = {"model_name": name, "checkpoint": checkpoint, "recipe": "llamacpp"}
     headers = lemonade_headers()
-    with session.post(base + "pull", json=body, headers=headers, stream=True, timeout=(30, 3600)) as response:
+    projector = lemonade_projector(session, base, checkpoint.split(":", 1)[0])
+    if projector:
+        model.update(mmproj=projector, vision=True)
+        # /pull refuses to add a projector to a model registered without one; /models/register updates it.
+        registered = session.post(base + "models/register", json=model, headers=headers, timeout=(30, 60))
+        if registered.status_code >= 400 and registered.status_code not in (404, 405):
+            raise ValueError("Lemonade could not register the model: " + _lemonade_error(registered))
+    with session.post(base + "pull", json={**model, "stream": True}, headers=headers, stream=True, timeout=(30, 3600)) as response:
         if response.status_code != 200:
             raise ValueError("Lemonade pull failed: " + _lemonade_error(response))
         if "text/event-stream" in response.headers.get("Content-Type", ""):
@@ -225,9 +255,11 @@ def pull_lemonade(session, lemonade_url, job, report_progress, load=True):
             if not isinstance(payload, dict) or payload.get("status") == "error" or payload.get("error"):
                 raise ValueError("Lemonade pull failed: " + _lemonade_error(response))
     if load:
-        response = session.post(base + "load", json={"model_name": name}, headers=headers, timeout=(30, 900))
-        if response.status_code != 200:
-            raise ValueError("Downloaded into Lemonade, but loading failed: " + _lemonade_error(response))
+        try:
+            lemonade_scan.unload_if_loaded(session, lemonade_url, name)  # it may run without its new files
+            lemonade_scan.load(session, lemonade_url, name)
+        except ValueError as exc:
+            raise ValueError(f"Downloaded into Lemonade, but loading failed: {exc}") from exc
     return None, "lemonade://" + name
 
 def _lmstudio_error(response):
@@ -453,7 +485,8 @@ def delete_projectors(paths, llama_root):
             projector.unlink()
 
 def process_delete(session, server, token, agent, roots, llamacpp_dir=None, llamacpp_restart=None, unsloth_url="http://127.0.0.1:8888", unsloth_enabled=False,
-                   llamaserver_url=llamaserver_scan.DEFAULT_URL, llamaserver_enabled=False):
+                   llamaserver_url=llamaserver_scan.DEFAULT_URL, llamaserver_enabled=False,
+                   lemonade_url=LEMONADE_URL, lemonade_enabled=True):
     headers = {"X-ModelHarbor-Token": token}
     base = server.rstrip("/") + "/api/deletes/"
     res = session.get(base + "next", params={"agent": agent}, headers=headers, timeout=20)
@@ -472,6 +505,10 @@ def process_delete(session, server, token, agent, roots, llamacpp_dir=None, llam
             if not llamaserver_enabled:
                 raise ValueError("llama-server is disabled in the agent configuration")
             llamaserver_scan.delete(session, llamaserver_url, job.get("runtime_meta") or {})
+        elif job.get("device", "").endswith(":lemonade"):
+            if not lemonade_enabled:
+                raise ValueError("Lemonade is disabled in the agent configuration")
+            lemonade_scan.delete(session, lemonade_url, job.get("runtime_meta") or {})
         else:
             delete_files(job, list(roots) + ([str(llama_root)] if llama_root else []))
             if llama_root:

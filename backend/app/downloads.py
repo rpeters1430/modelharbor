@@ -309,6 +309,8 @@ def lemonade_model(repo, remote_path):
     """Return (model_name, checkpoint) for registering a Hugging Face GGUF with Lemonade Server.
     The checkpoint names the exact file; the user. prefix marks it as a user-added model."""
     file_name = _single_gguf(remote_path, "Lemonade")
+    if len(file_name.parts) > 1:  # Lemonade finds a file by name in the repository's top folder only
+        raise HTTPException(422, "Lemonade can't import a file from a subfolder of the repository; choose one from the top folder")
     owner, model = repo.split("/", 1)
     # The owner keeps two uploaders' identically named files apart; the repo name is
     # skipped when the filename already starts with it ("Qwen3-8B-GGUF" / "Qwen3-8B-Q4_K_M").
@@ -318,9 +320,14 @@ def lemonade_model(repo, remote_path):
     stem = LEMONADE_UNSAFE.sub("-", "-".join(parts)).strip("-._")
     return "user." + (stem[:150].rstrip("-._") or "model"), f"{repo}:{file_name.name}"
 
-def create_lemonade(db, agent, repo, remote_path, size_bytes=None):
-    """Queue a Lemonade pull (and load) of a Hugging Face GGUF file. The checkpoint rides in url."""
+def create_lemonade(db, agent, repo, remote_path, size_bytes=None, files=None):
+    """Queue a Lemonade pull (and load) of a Hugging Face GGUF file. The checkpoint rides in url.
+
+    The agent adds the repository's vision projector to the pull, so the size counts it too."""
     name, checkpoint = lemonade_model(repo, remote_path)
+    projector = pick_projector([f for f in files or [] if "/" not in str(f.get("path"))])
+    if size_bytes and projector:
+        size_bytes += projector.get("size_bytes") or 0
     source_ref = "lemonade:" + name
     existing = db.execute(f"SELECT {','.join(FIELDS)} FROM download_jobs WHERE source_ref=? AND agent=? AND state IN (?,?)",
                           (source_ref, agent, *ACTIVE)).fetchone()

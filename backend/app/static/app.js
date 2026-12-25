@@ -477,6 +477,25 @@ function renderLlamaServerDelete(m,box){
   }catch(err){status.textContent=err.message;b.disabled=false;}
  });
 }
+// Lemonade lists models it downloaded by repository ("owner/repo:file"); anything else is a file the user keeps.
+function renderLemonadeDelete(m,box){
+ if(!/^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*(:[^\\/]+)?$/.test(m.checkpoint||"")){box.append(text("p","Lemonade uses this file from a folder on the PC. Delete the file there instead.","muted"));return;}
+ if(readOnly)return;
+ const b=text("button","Delete from Lemonade…","repo-action danger"),status=text("p","","muted");b.type="button";box.append(b,status);
+ const aliases=m.file_id?models.filter(x=>x!==m&&x.device===m.device&&x.file_id===m.file_id):[];
+ b.addEventListener("click",async()=>{
+  if(!confirm("Permanently delete "+m.name+" from Lemonade?"+(m.runtime_meta?.loaded?"\n\nIt is loaded: Lemonade unloads it first, which ends any request using it.":"")+(aliases.length?"\n\nIts file stays on disk, because Lemonade also lists it as "+aliases.map(x=>x.name).join(", ")+".":"")+"\n\nThis cannot be undone."))return;
+  b.disabled=true;
+  try{
+   let job=await apiRequest("/api/models/delete","POST",{device:m.device,path:m.path});
+   while(job.state==="queued"||job.state==="running"){
+    status.textContent=job.state==="queued"?"Waiting for the PC's agent (up to 20 seconds)…":"Lemonade is deleting the model…";
+    await new Promise(r=>setTimeout(r,3000));job=await apiRequest("/api/deletes/"+encodeURIComponent(job.id));}
+   if(job.state==="failed"){status.textContent="Not deleted: "+job.error;b.disabled=false;return;}
+   $("detail-dialog").close();await refresh();showNotice("Deleted "+m.name+" from Lemonade");
+  }catch(err){status.textContent=err.message;b.disabled=false;}
+ });
+}
 function renderDelete(m){
  const box=$("delete-box");box.replaceChildren();
  if(m.device.endsWith(":unsloth")){
@@ -494,6 +513,7 @@ function renderDelete(m){
   });return;
  }
  if(m.kind.startsWith("llamaserver/")){renderLlamaServerDelete(m,box);return;}
+ if(m.kind.startsWith("lemonade/")){renderLemonadeDelete(m,box);return;}
  if(readOnly||!/:(comfyui|llamacpp)$/.test(m.device)||!m.sha256)return;
  const pc=m.device.replace(/:(comfyui|llamacpp)$/,""),links=m.file_id?models.filter(x=>x.device===m.device&&x.file_id===m.file_id):[m];
  const b=text("button","Delete from "+pc+"…","repo-action danger");b.type="button";const status=text("p","","muted");box.append(b,status);
@@ -787,7 +807,10 @@ function renderModelConfigEditor(m,container,opts){
    }
    applyBtn.disabled=true;status.textContent="Sending settings to the PC's agent…";
    try{
-    const payload={device:m.device,path:m.path,context_length:ctxVal};
+    const payload={device:m.device,path:m.path};
+    const thinkingChanged=thinkingEditable&&selectedThinking!==(meta.thinking||"auto");
+    // Changing only the thinking mode must not pin a context length the user never picked.
+    if(ctxVal!==initialCtx||!thinkingChanged)payload.context_length=ctxVal;
     if(thinkingEditable&&selectedThinking)payload.thinking=selectedThinking;
     let job=await apiRequest("/api/model-config","POST",payload);
     while(job.state==="queued"||job.state==="running"){
@@ -800,7 +823,7 @@ function renderModelConfigEditor(m,container,opts){
      status.textContent="Settings update failed: "+(job.error||"unknown error");
      applyBtn.disabled=false;return;
     }
-    const okMsg=opts.isLoaded?"✓ Settings saved and model reloaded.":"✓ Settings saved.";
+    const okMsg=opts.isLoaded||opts.alwaysLoads?"✓ Settings saved and model "+(opts.isLoaded?"reloaded.":"loaded."):"✓ Settings saved.";
     status.textContent=okMsg;showNotice(okMsg);
     await refresh();
     const fresh=models.find(x=>x.device===m.device&&x.path===m.path);
@@ -861,9 +884,11 @@ function renderLemonade(m){
  box.append(text("h3","Lemonade","section-title"));
  const info=[meta.loaded?"Loaded":"Not loaded",meta.recipe?"Recipe: "+meta.recipe:"",labels.length?"Labels: "+labels.join(", "):""].filter(Boolean).join(" · ");
  if(info)box.append(text("p",info,"muted"));
- renderModelConfigEditor(m,box,{label:"Lemonade",isLoaded:!!meta.loaded,defaultCtx:8192,
-  applyLabel:"Save & load",
-  hint:"Persists options in Lemonade and reloads the model so changes apply immediately."});
+ if(labels.includes("vision"))box.append(text("p","Can read images (vision model).","muted"));
+ if(meta.config_editable===false)return;  // speech and image models have no context length
+ renderModelConfigEditor(m,box,{label:"Lemonade",isLoaded:!!meta.loaded,defaultCtx:8192,alwaysLoads:true,
+  applyLabel:meta.loaded?"Save & reload":"Save & load",
+  hint:"Saves the settings in Lemonade, then "+(meta.loaded?"reloads":"loads")+" the model so they apply immediately."});
 }
 function renderLmStudio(m){
  const box=$("runtime-box");box.replaceChildren();
@@ -1069,7 +1094,7 @@ function newDownloadStatus(j){
  if(j.state==="running"&&j.provider==="lemonade")return "Lemonade is downloading "+(j.bytes_done?fmt(j.bytes_done)+(j.size_bytes?" of "+fmt(j.size_bytes):"")+" ":"")+"then loading "+j.file_name+"…";
  if(j.state==="running")return "Downloading "+fmt(j.bytes_done)+(j.size_bytes?" of "+fmt(j.size_bytes):"")+"…";
  if(j.state==="done"&&j.provider==="ollama")return "✓ In Ollama as "+j.file_name;
- if(j.state==="done"&&j.provider==="lemonade")return "✓ In Lemonade as "+j.file_name;
+ if(j.state==="done"&&j.provider==="lemonade")return "✓ In Lemonade as "+j.file_name.replace(/^user\./,"");
  if(j.state==="done"&&j.provider==="llamacpp")return /^mmproj-/i.test(j.file_name)?"✓ Verified; vision projector for "+j.file_name.replace(/^mmproj-|\.gguf$/gi,""):"✓ Verified and in llama.cpp as "+j.file_name.replace(/\.gguf$/i,"");
  if(j.state==="done"&&j.provider==="lmstudio")return "✓ Downloaded by LM Studio (not hash verified)";
  if(j.state==="done"&&j.provider==="unsloth")return /mmproj/i.test(j.file_name)?"✓ Vision projector downloaded by Unsloth (not hash verified)":"✓ Downloaded by Unsloth (not hash verified)";
@@ -1097,6 +1122,8 @@ function lemonadeModelName(repository,path){
  const name=parts.join("-").replace(/[^A-Za-z0-9._-]+/g,"-").replace(/^[-._]+|[-._]+$/g,"");
  return "user."+(name.slice(0,150).replace(/[-._]+$/,"")||"model");
 }
+// Lemonade registers "user.X" but lists the model as "X".
+const listedName=(runtime,name)=>runtime==="lemonade"?name.toLowerCase().replace(/^user\./,""):name.toLowerCase();
 // llama.cpp lists each GGUF in its models folder by file name (mirrors downloads.create_llamacpp).
 const llamacppModelName=(repository,path)=>(path||"").split("/").pop();
 const LLM_SERVERS={llamacpp:{label:"llama.cpp",name:llamacppModelName},ollama:{label:"Ollama",name:ollamaModelName},lemonade:{label:"Lemonade",name:lemonadeModelName},lmstudio:{label:"LM Studio",name:(repo,path)=>"lmstudio:"+repo+":"+lmstudioQuant(path)},unsloth:{label:"Unsloth",name:(repo,path)=>repo+":"+path},llamaserver:{label:"llama-server",name:(repo,path,f)=>repo+":"+(f&&f.llamaserver?f.llamaserver.tag:"")}};
@@ -1401,11 +1428,11 @@ function hfInspectCard(data){
  const hfInstalled=f=>{
   if(!llm())return !!f.on_pc;
   if(folderSelect.value==="unsloth")return false; // Repository inventory does not identify individual variants.
-  const name=llm().name(data.repository,f.path,f).toLowerCase(),device=(browseAgent()||"")+":"+folderSelect.value;
+  const name=listedName(folderSelect.value,llm().name(data.repository,f.path,f)),device=(browseAgent()||"")+":"+folderSelect.value;
   if(folderSelect.value==="lmstudio")return models.some(m=>m.device===device&&m.runtime_meta&&m.runtime_meta.model_key&&m.runtime_meta.model_key.toLowerCase().includes(data.repository.toLowerCase())&&String(m.runtime_meta.quantization&&m.runtime_meta.quantization.name||"").toUpperCase()===lmstudioQuant(f.path));
-  return models.some(m=>m.device===device&&m.name.toLowerCase()===name&&!["downloading","incomplete"].includes(m.runtime_meta?.status));
+  return models.some(m=>m.device===device&&listedName(folderSelect.value,m.name)===name&&!["downloading","incomplete"].includes(m.runtime_meta?.status));
  };
- const hfBehavior=f=>({destination:folderSelect,isAllowed:()=>{if(!llm())return true;if(folderSelect.value==="llamaserver")return !!f.llamaserver;const unique=data.files.filter(x=>x.path.split("/").pop().toLowerCase()===f.path.split("/").pop().toLowerCase()).length===1;return folderSelect.value==="lmstudio"?f.path.toLowerCase().endsWith(".gguf")&&!!lmstudioQuant(f.path)&&data.files.filter(x=>x.path.toLowerCase().endsWith(".gguf")&&lmstudioQuant(x.path)===lmstudioQuant(f.path)).length===1:folderSelect.value==="unsloth"?(isOllamaCompatiblePath(f.path)||isProjectorPath(f.path))&&unique:isOllamaCompatiblePath(f.path)&&unique;}});
+ const hfBehavior=f=>({destination:folderSelect,isAllowed:()=>{if(!llm())return true;if(folderSelect.value==="llamaserver")return !!f.llamaserver;const unique=data.files.filter(x=>x.path.split("/").pop().toLowerCase()===f.path.split("/").pop().toLowerCase()).length===1;return folderSelect.value==="lmstudio"?f.path.toLowerCase().endsWith(".gguf")&&!!lmstudioQuant(f.path)&&data.files.filter(x=>x.path.toLowerCase().endsWith(".gguf")&&lmstudioQuant(x.path)===lmstudioQuant(f.path)).length===1:folderSelect.value==="unsloth"?(isOllamaCompatiblePath(f.path)||isProjectorPath(f.path))&&unique:isOllamaCompatiblePath(f.path)&&unique&&!(folderSelect.value==="lemonade"&&f.path.includes("/"));}});
  if(agent?.unsloth?.status==="connected")folderRow.append(text("span"," Compatibility is an estimate: format and memory fit do not guarantee architecture support."+(data.files.some(f=>isProjectorPath(f.path))?" Unsloth downloads the vision projector (mmproj) with the model; pick an mmproj file to fetch only that.":""),"model-sub"));
  const primaryBox=text("div","","primary-file-box");
  // The recommended file depends on where it goes: the best copy for ComfyUI, or the best GGUF for that
@@ -1448,7 +1475,7 @@ function llamaPickCard(item,runtime){
  const card=text("article","","browse-card"),info=text("div","","browse-info"),f=item.file;
  info.append(text("strong",item.id.split("/").pop(),"repo-title"),text("div",["by "+item.id.split("/")[0],item.downloads!=null?"↓ "+Number(item.downloads).toLocaleString():"",item.likes!=null?"♥ "+Number(item.likes).toLocaleString():"",item.gguf?.architecture||"",item.gguf?.context_length?"up to "+ctxLabel(item.gguf.context_length)+" context":""].filter(Boolean).join(" · "),"model-sub"));
  const name=LLM_SERVERS[runtime].name(item.id,f.path,f),device=(browseAgent()||"")+":"+runtime,size=runtime==="llamaserver"?routerSize(f):f.size_bytes?fmt(f.size_bytes):"";
- info.append(fileRow(f.name+(size?" · "+size:""),()=>models.some(m=>m.device===device&&m.name.toLowerCase()===name.toLowerCase()&&!["downloading","incomplete"].includes(m.runtime_meta?.status)),
+ info.append(fileRow(f.name+(size?" · "+size:""),()=>models.some(m=>m.device===device&&listedName(runtime,m.name)===listedName(runtime,name)&&!["downloading","incomplete"].includes(m.runtime_meta?.status)),
   runtime+":"+name,{provider:runtime,repository:item.id,remote_path:f.path},f));
  const other=text("button","Other sizes and details","repo-action");other.type="button";other.onclick=()=>inspectLink(item.url);
  const link=document.createElement("a");link.href=item.url;link.target="_blank";link.rel="noopener noreferrer";link.textContent="Open on Hugging Face ↗";link.className="model-sub";

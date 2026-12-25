@@ -2,6 +2,7 @@
 import json
 import time
 import requests
+import lemonade_scan
 import llamacpp_scan
 from status import post_result
 
@@ -39,6 +40,18 @@ def benchmark_ollama(session, ollama_url, model_name, prompt):
     }
 
 
+def _reason(res):
+    """HTTP status plus the server's own message, when it sent one."""
+    try:
+        body = res.json()
+    except (ValueError, AttributeError, requests.RequestException):
+        body = None
+    error = body.get("error") if isinstance(body, dict) else None
+    if isinstance(error, dict):
+        error = error.get("message")
+    return f"HTTP {res.status_code}" + (f": {str(error)[:200]}" if error else "")
+
+
 def benchmark_openai(session, base_url, model_name, prompt, api_key=None):
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     t0 = time.monotonic()
@@ -60,7 +73,7 @@ def benchmark_openai(session, base_url, model_name, prompt, api_key=None):
         timeout=(15, 300),
     ) as res:
         if res.status_code != 200:
-            raise ValueError(f"Runtime benchmark failed (HTTP {res.status_code})")
+            raise ValueError(f"Runtime benchmark failed: {_reason(res)}")
         for line in res.iter_lines(decode_unicode=True):
             if not line or not line.startswith("data:"):
                 continue
@@ -73,6 +86,9 @@ def benchmark_openai(session, base_url, model_name, prompt, api_key=None):
                 continue
             if not isinstance(event, dict):
                 continue
+            if event.get("error"):  # a server can fail after it answered 200
+                error = event["error"]
+                raise ValueError("Runtime benchmark failed: " + str(error.get("message") if isinstance(error, dict) else error)[:200])
             if isinstance(event.get("usage"), dict) and event["usage"].get("completion_tokens") is not None:
                 usage_tokens = int(event["usage"]["completion_tokens"])
             choices = event.get("choices") or []
@@ -83,6 +99,8 @@ def benchmark_openai(session, base_url, model_name, prompt, api_key=None):
                         first_token_at = time.monotonic()
                     chunks += 1
     end = time.monotonic()
+    if not chunks and not usage_tokens:
+        raise ValueError("Runtime benchmark failed: the model returned no text")
     duration_ms = int((end - t0) * 1000)
     ttft_ms = round((first_token_at - t0) * 1000, 1) if first_token_at is not None else float(duration_ms)
     out_tokens = usage_tokens if usage_tokens is not None else chunks
@@ -115,6 +133,9 @@ def run_benchmark(session, job, urls):
         return benchmark_ollama(session, urls["ollama"], model_name, prompt)
     if runtime in ("llamacpp", "llamaserver", "lmstudio", "lemonade", "unsloth"):
         key = urls.get(f"{runtime}_key")
+        if runtime == "lemonade":  # load first, so time to first token measures the model and not the disk
+            if model_name not in lemonade_scan._loaded_models(session, urls["lemonade"]):
+                lemonade_scan.load(session, urls["lemonade"], model_name)
         return benchmark_openai(session, urls[runtime], model_name, prompt, api_key=key)
     raise ValueError(f"Unsupported benchmark runtime: {runtime}")
 

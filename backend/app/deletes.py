@@ -5,6 +5,7 @@ import uuid
 from fastapi import HTTPException
 from .downloads import _request_scan
 from .llamaserver import json_object
+from .sources import hf_checkpoint
 
 FIELDS = ("id", "agent", "device", "paths", "sha256", "state", "error", "created_at", "updated_at")
 
@@ -54,6 +55,27 @@ def _request_llamaserver(db, device, path):
     return get(db, job_id)
 
 
+def _request_lemonade(db, device, path):
+    """Delete through Lemonade's API. Only models Lemonade downloaded: a path is the user's own file."""
+    row = db.execute("SELECT name,checkpoint FROM models WHERE device=? AND path=? AND kind LIKE 'lemonade/%'",
+                     (device, path)).fetchone()
+    if not row:
+        raise HTTPException(404, "Model not found in inventory")
+    if not hf_checkpoint(row[1]):
+        raise HTTPException(409, "Lemonade uses this file from a folder on the PC; delete the file there")
+    paths = json.dumps([path])
+    active = db.execute(f"SELECT {','.join(FIELDS)} FROM delete_jobs WHERE device=? AND paths=? AND state IN ('queued','running')",
+                        (device, paths)).fetchone()
+    if active:
+        return _job(active)
+    now, job_id = int(time.time()), uuid.uuid4().hex
+    db.execute("""INSERT INTO delete_jobs (id,agent,device,paths,sha256,state,error,created_at,updated_at,runtime_meta)
+        VALUES (?,?,?,?,'','queued',NULL,?,?,?)""",
+        (job_id, device.rsplit(":", 1)[0], device, paths, now, now,
+         json.dumps({"model_name": row[0], "checkpoint": row[1]})))
+    return get(db, job_id)
+
+
 def request(db, device, path):
     if device.endswith(":unsloth"):
         row = db.execute("SELECT runtime_meta FROM models WHERE device=? AND path=? AND kind LIKE 'unsloth/%'", (device, path)).fetchone()
@@ -74,6 +96,8 @@ def request(db, device, path):
         return get(db, job_id)
     if device.endswith(":llamaserver"):
         return _request_llamaserver(db, device, path)
+    if device.endswith(":lemonade"):
+        return _request_lemonade(db, device, path)
     if not device.endswith((":comfyui", ":llamacpp")):
         raise HTTPException(422, "Only ComfyUI and llama.cpp model files can be deleted here")
     row = db.execute("SELECT sha256,file_id FROM models WHERE device=? AND path=?", (device, path)).fetchone()
@@ -111,7 +135,7 @@ def claim(db, agent):
                              (int(time.time()), row[0])).rowcount != 1:
         return None
     job = {"id": row[0], "paths": json.loads(row[1]), "sha256": row[2]}
-    if row[3].endswith((':unsloth', ':llamaserver')):
+    if row[3].endswith((':unsloth', ':llamaserver', ':lemonade')):
         job.update(device=row[3], runtime_meta=json.loads(row[4]))
     return job
 
