@@ -118,6 +118,19 @@
 /* Keep credential dialog usable on narrow phones. */
 #token-settings-dialog{box-sizing:border-box;max-width:min(94vw,520px);width:calc(100vw - 24px);max-height:92vh;padding:20px;overflow-x:hidden;overflow-y:auto}
 #token-settings-dialog .detail{min-width:0;max-width:100%;box-sizing:border-box}
+
+.workflow-installed-row,.workflow-upload-row{display:grid;grid-template-columns:1fr auto;gap:9px;margin-top:10px;align-items:center}
+.workflow-results-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:12px 0 8px}
+.workflow-dependency{padding:10px 12px;border:1px solid #2b3956;background:#162036;border-radius:10px;margin-top:8px;display:grid;gap:6px}
+.workflow-dep-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.workflow-dep-actions{display:flex;gap:8px;flex-wrap:wrap}
+.workflow-candidates{display:grid;gap:6px;margin-top:4px;padding-top:6px;border-top:1px solid #283553}
+.workflow-candidate{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;background:#1b2742;border:1px solid #324368;border-radius:8px;font-size:12px}
+.workflow-candidate-info{display:grid;gap:2px;min-width:0;flex:1}
+.workflow-candidate-info strong{overflow-wrap:anywhere}
+.workflow-extensions{margin-top:12px;padding-top:10px;border-top:1px solid #2b3956;display:grid;gap:8px}
+.workflow-extensions h4{margin:0;font-size:13px;color:#ffd8a8}
+@media(max-width:600px){.workflow-installed-row,.workflow-upload-row{grid-template-columns:1fr}}
 #token-settings-dialog .token-section{border-top:1px solid #2a3653;margin-top:16px;padding-top:14px}
 #token-settings-dialog h3{margin:0 0 4px;font-size:15px}
 #token-settings-dialog input{display:block;width:100%;min-width:0;box-sizing:border-box;min-height:44px;margin:8px 0 4px}

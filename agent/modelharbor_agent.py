@@ -9,6 +9,9 @@ import time
 from pathlib import Path
 import requests
 from scan import scan
+import workflow_scan
+import extension_scan
+import extension_worker
 from ollama_scan import collect
 import lemonade_scan
 import lmstudio_scan
@@ -64,6 +67,18 @@ def post_inventory(session, server, token, device, models):
         json={"device": device, "models": models}, timeout=120)
     response.raise_for_status()
 
+def post_workflows(session, server, token, device, workflows):
+    response = session.post(server.rstrip("/") + "/api/workflows/inventory",
+        headers={"X-ModelHarbor-Token": token},
+        json={"device": device, "workflows": workflows}, timeout=60)
+    response.raise_for_status()
+
+def post_extensions(session, server, token, device, packs, node_types):
+    response = session.post(server.rstrip("/") + "/api/extensions/inventory",
+        headers={"X-ModelHarbor-Token": token},
+        json={"device": device, "packs": packs, "node_types": node_types}, timeout=60)
+    response.raise_for_status()
+
 def sync(cfg, token, dry_run=False, config_path=DEFAULT_CONFIG):
     """One inventory sync with dashboard progress; skipped if another sync holds the lock."""
     device = cfg.get("device") or socket.gethostname()
@@ -98,6 +113,32 @@ def run_once(cfg, token, dry_run=False, reporter=None, lock=None, config_path=DE
                 continue
             reporter.update("scanning", current=str(root), done=len(comfy))
             comfy.extend(scan(Path(root), device + ":comfyui"))
+        workflow_dirs = cfg.get("comfyui_workflows_dirs", [])
+        if not workflow_dirs:
+            workflow_dirs = workflow_scan.discover_workflow_dirs(roots)
+        workflows = []
+        seen_wf_paths = set()
+        for w_dir in workflow_dirs:
+            if not Path(w_dir).is_dir():
+                LOG.warning("ComfyUI workflows directory missing: %s", w_dir)
+                continue
+            for wf in workflow_scan.scan(Path(w_dir), device + ":comfyui"):
+                if wf["path"] not in seen_wf_paths:
+                    seen_wf_paths.add(wf["path"])
+                    workflows.append(wf)
+        custom_nodes_dirs = cfg.get("comfyui_custom_nodes_dirs", [])
+        if not custom_nodes_dirs:
+            custom_nodes_dirs = extension_scan.discover_custom_nodes_dirs(roots)
+        ext_packs = []
+        seen_pack_paths = set()
+        for cn_dir in custom_nodes_dirs:
+            for pack in extension_scan.scan_packs(Path(cn_dir)):
+                if pack["path"] not in seen_pack_paths:
+                    seen_pack_paths.add(pack["path"])
+                    ext_packs.append(pack)
+        comfy_node_types = extension_scan.fetch_object_info(
+            session, cfg.get("comfyui_url", extension_scan.DEFAULT_COMFYUI_URL)
+        )
         # llama.cpp: the GGUF files in llama-server's --models-dir. None = configured but unreadable.
         llama_dir = cfg.get("llamacpp_models_dir")
         llamacpp = [] if not llama_dir else None
@@ -204,6 +245,8 @@ def run_once(cfg, token, dry_run=False, reporter=None, lock=None, config_path=DE
         if dry_run:
             for m in (comfy + llms)[:25]:
                 print(m["kind"], m["name"])
+            if workflows:
+                print(f"Found {len(workflows)} ComfyUI workflows")
             return
         reporter.update("uploading", total=len(comfy) + len(llms))
         if roots and any(Path(root).is_dir() for root in roots):
@@ -212,6 +255,22 @@ def run_once(cfg, token, dry_run=False, reporter=None, lock=None, config_path=DE
             LOG.warning("No configured ComfyUI roots accessible; preserving prior inventory")
         else:
             LOG.warning("No ComfyUI roots discovered; set comfyui_models_dirs in config")
+        if workflow_dirs and any(Path(d).is_dir() for d in workflow_dirs):
+            try:
+                post_workflows(session, server, token, device + ":comfyui", workflows)
+            except requests.HTTPError as exc:
+                if exc.response is not None and exc.response.status_code == 404:
+                    LOG.warning("Server does not support /api/workflows/inventory yet; skipping workflow sync")
+                else:
+                    raise
+        if (custom_nodes_dirs and any(Path(d).is_dir() for d in custom_nodes_dirs)) or comfy_node_types is not None:
+            try:
+                post_extensions(session, server, token, device + ":comfyui", ext_packs, comfy_node_types)
+            except requests.HTTPError as exc:
+                if exc.response is not None and exc.response.status_code == 404:
+                    LOG.warning("Server does not support /api/extensions/inventory yet; skipping extension sync")
+                else:
+                    raise
         # A runtime switched off in config is gone from this PC: clear its old inventory.
         for runtime, found in (("ollama", ollama), ("lemonade", lemonade), ("lmstudio", lmstudio), ("unsloth", unsloth),
                                ("llamaserver", llamaserver)):
@@ -314,6 +373,8 @@ def worker_lanes(cfg, token, config_path=DEFAULT_CONFIG):
             cfg.get("llamaserver_enabled", False)))]
     if cfg.get("converts_enabled", True):
         lanes["converts"] = [("Conversion", lambda s: convert_worker.process_convert(s, server, token, agent, roots, cfg))]
+    if cfg.get("extensions_enabled", True):
+        lanes["extensions"] = [("Extension", lambda s: extension_worker.process_one(s, server, token, agent, roots, cfg))]
     if cfg.get("benchmarks_enabled", True):
         bench_urls = {
             "ollama": cfg.get("ollama_url", "http://127.0.0.1:11434"),

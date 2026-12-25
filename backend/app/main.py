@@ -19,7 +19,7 @@ from .hf_repository import list_model_files, validate_repo
 from .hf_inspect import inspect_huggingface, recommend_primary
 from .suggest_matches import suggest_matches, link_huggingface
 from . import gguf_meta
-from . import benchmarks, browse, converts, deletes, downloads, fit, credentials, hf_repository, llamaserver, llm_config, workflow_audit
+from . import benchmarks, browse, converts, deletes, downloads, extensions, fit, credentials, hf_repository, llamaserver, llm_config, workflow_audit
 from .sources import CIVITAI_HOSTS, _civitai_model, _file_sha, fetch
 from .sources import annotate, ignore_key, civitai_check, civitai_link, civitai_unlink, civitai_versions, ensure_tables as ensure_source_tables, start_worker
 from .hash_matches import ensure_tables, queue_job, claim_job, finish_job, get_job, select_match, selected_for_inventory
@@ -51,11 +51,11 @@ async def revalidate_dashboard(request, call_next):
     return response
 
 # Routes the PC's agents call: report inventory and status, claim jobs, and report their progress and results.
-AGENT_ROUTES = re.compile(r"^(?:POST /api/(?:inventory|agents/heartbeat|agents/status)"
+AGENT_ROUTES = re.compile(r"^(?:POST /api/(?:inventory|workflows/inventory|extensions/inventory|agents/heartbeat|agents/status)"
                           r"|GET /api/agents/[^/]+/scan-request"
-                          r"|GET /api/(?:hash-jobs|downloads|converts|deletes|benchmarks|model-config)/next"
+                          r"|GET /api/(?:hash-jobs|downloads|converts|deletes|benchmarks|model-config|extensions)/next"
                           r"|GET /api/downloads/cleanup-next"
-                          r"|POST /api/(?:hash-jobs|downloads|converts|deletes|benchmarks|model-config)/[^/]+/result"
+                          r"|POST /api/(?:hash-jobs|downloads|converts|deletes|benchmarks|model-config|extensions)/[^/]+/result"
                           r"|POST /api/downloads/[^/]+/(?:progress|cleanup-result))$")
 # Read-only requests a viewer token may make besides GETs: analysing a workflow stores nothing.
 VIEWER_POSTS = {"/api/workflows/audit"}
@@ -255,7 +255,60 @@ def _migrate(db):
     converts.ensure_tables(db)
     benchmarks.ensure_tables(db)
     llm_config.ensure_tables(db)
+    workflow_audit.ensure_tables(db)
+    extensions.ensure_tables(db)
     db.commit()
+
+class WorkflowDependencyRecord(BaseModel):
+    name: str = Field(min_length=1, max_length=512)
+    kind: str = Field(default="model", max_length=60)
+    nodes: list[str] = Field(default_factory=list, max_length=100)
+    url: str | None = Field(default=None, max_length=512)
+    directory: str | None = Field(default=None, max_length=60)
+
+class WorkflowRecord(BaseModel):
+    device: str = Field(min_length=1, max_length=100)
+    path: str = Field(min_length=1, max_length=4096)
+    name: str = Field(min_length=1, max_length=512)
+    relative_path: str = Field(min_length=1, max_length=1024)
+    size_bytes: int = Field(ge=0)
+    modified_ns: int = Field(ge=0)
+    dependencies: list[WorkflowDependencyRecord] = Field(default_factory=list, max_length=500)
+    node_types: list[dict] = Field(default_factory=list, max_length=2000)
+
+class WorkflowInventory(BaseModel):
+    device: str = Field(min_length=1, max_length=100)
+    workflows: list[WorkflowRecord] = Field(default_factory=list, max_length=2000)
+
+@app.post("/api/workflows/inventory")
+def workflow_inventory(payload: WorkflowInventory, x_modelharbor_token: str | None = Header(default=None)):
+    """Store ComfyUI workflows discovered by an agent on its PC."""
+    authorize(x_modelharbor_token)
+    if any(w.device != payload.device for w in payload.workflows):
+        raise HTTPException(422, "Invalid workflow inventory")
+    with closing(connect()) as db:
+        with db:
+            workflow_audit.save_workflows(
+                db, payload.device,
+                [w.model_dump(exclude_none=True) for w in payload.workflows],
+            )
+    return {"device": payload.device, "count": len(payload.workflows)}
+
+@app.get("/api/workflows")
+def list_workflows(device: str = "", x_modelharbor_token: str | None = Header(default=None)):
+    """List installed ComfyUI workflows with live missing/installed model status."""
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        return {"workflows": workflow_audit.list_workflows(db, device)}
+
+@app.get("/api/workflows/candidates")
+def workflow_candidates(name: str = Query(min_length=1, max_length=512), kind: str = "", url: str = "", agent: str = "",
+                        x_modelharbor_token: str | None = Header(default=None)):
+    """Find downloadable models from Civitai and Hugging Face for a missing workflow dependency."""
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        shas, hw = browse.local_shas(db), _hardware(db, agent)
+    return workflow_audit.find_candidates(name, kind=kind, url=url, shas=shas, hw=hw)
 
 class WorkflowAuditRequest(BaseModel):
     workflow: dict
@@ -269,8 +322,78 @@ def audit_workflow(payload: WorkflowAuditRequest, x_modelharbor_token: str | Non
         raise HTTPException(413, "Workflow exceeds 2 MB")
     with closing(connect()) as db:
         rows = db.execute("SELECT device,path,name FROM models WHERE device LIKE '%:comfyui'").fetchall()
-    return workflow_audit.audit(payload.workflow,
-        [{"device": row[0], "path": row[1], "name": row[2]} for row in rows], payload.device)
+        return workflow_audit.audit(payload.workflow,
+            [{"device": row[0], "path": row[1], "name": row[2]} for row in rows], payload.device, db=db)
+
+class ExtensionPackRecord(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    path: str = Field(min_length=1, max_length=4096)
+    repo_url: str | None = Field(default=None, max_length=512)
+
+class ExtensionInventory(BaseModel):
+    device: str = Field(min_length=1, max_length=100)
+    packs: list[ExtensionPackRecord] = Field(default_factory=list, max_length=1000)
+    node_types: list[str] | None = Field(default=None, max_length=20000)
+
+class ExtensionInstallRequest(BaseModel):
+    agent: str = Field(min_length=1, max_length=100)
+    repo_url: str = Field(min_length=1, max_length=512)
+    pack_name: str | None = Field(default=None, max_length=120)
+
+class ExtensionResultRequest(BaseModel):
+    agent: str = Field(min_length=1, max_length=100)
+    state: str = Field(pattern=r"^(done|failed)$")
+    error: str | None = Field(default=None, max_length=500)
+    installed_path: str | None = Field(default=None, max_length=4096)
+    note: str | None = Field(default=None, max_length=500)
+
+@app.post("/api/extensions/inventory")
+def extension_inventory(payload: ExtensionInventory, x_modelharbor_token: str | None = Header(default=None)):
+    """Store ComfyUI custom_nodes packs and optional /object_info node types reported by an agent."""
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        with db:
+            extensions.save_inventory(
+                db, payload.device,
+                [p.model_dump() for p in payload.packs],
+                payload.node_types,
+            )
+    return {"device": payload.device, "packs": len(payload.packs),
+            "node_types": len(payload.node_types) if payload.node_types is not None else None}
+
+@app.get("/api/extensions/jobs")
+def extension_jobs(x_modelharbor_token: str | None = Header(default=None)):
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        return {"jobs": extensions.list_jobs(db)}
+
+@app.post("/api/extensions/install", status_code=202)
+def install_extension(payload: ExtensionInstallRequest, x_modelharbor_token: str | None = Header(default=None)):
+    """Queue a ComfyUI custom node extension install on a connected PC."""
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        with db:
+            return extensions.create_job(db, payload.agent, payload.repo_url, payload.pack_name)
+
+@app.get("/api/extensions/next")
+def next_extension_job(agent: str = Query(min_length=1, max_length=100),
+                       x_modelharbor_token: str | None = Header(default=None)):
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        with db:
+            job = extensions.claim_next(db, agent)
+    if not job:
+        return JSONResponse(status_code=204, content=None)
+    return job
+
+@app.post("/api/extensions/{job_id}/result")
+def finish_extension_job(job_id: int, payload: ExtensionResultRequest,
+                         x_modelharbor_token: str | None = Header(default=None)):
+    authorize(x_modelharbor_token)
+    with closing(connect()) as db:
+        with db:
+            return extensions.finish_job(db, job_id, payload.agent, payload.state,
+                                         payload.error, payload.installed_path, payload.note)
 
 @app.get("/api/health")
 def health():
@@ -420,10 +543,11 @@ def remove_agent(device: str, x_modelharbor_token: str | None = Header(default=N
                                 ("comfyui", "ollama", "lemonade", "lmstudio", "llamacpp", "unsloth", "llamaserver")))
             placeholders = ",".join("?" for _ in sources)
             removed = db.execute(f"DELETE FROM models WHERE device IN ({placeholders})", sources).rowcount
-            for table in ("selected_matches", "hash_jobs"):
+            for table in ("selected_matches", "hash_jobs", "comfyui_workflows", "comfyui_extensions", "comfyui_node_types"):
                 db.execute(f"DELETE FROM {table} WHERE device IN ({placeholders})", sources)
             for table in ("download_jobs", "delete_jobs", "convert_jobs", "model_config_jobs", "model_benchmarks"):
                 db.execute(f"DELETE FROM {table} WHERE agent=? OR device IN ({placeholders})", (device, *sources))
+            db.execute("DELETE FROM extension_jobs WHERE agent=?", (device,))
             # LLM server models are marked local only by device and path (ignore_key), not by hash.
             for source in sources:
                 db.execute("DELETE FROM match_ignored WHERE substr(sha256,1,?)=?",

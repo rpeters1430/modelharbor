@@ -26,8 +26,9 @@ def find_python(cfg, roots):
     for root in roots:
         comfy = Path(root).parent
         candidates += [comfy / ".venv/Scripts/python.exe", comfy / "venv/Scripts/python.exe",
-                       comfy.parent / "python_embeded/python.exe",
-                       comfy / ".venv/bin/python", comfy / "venv/bin/python"]  # a Linux git clone
+                       comfy.parent / ".venv/Scripts/python.exe", comfy.parent / "python_embeded/python.exe",
+                       comfy / ".venv/bin/python", comfy / "venv/bin/python",
+                       comfy.parent / ".venv/bin/python"]  # a Linux git clone
     local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
     # ComfyUI Desktop keeps models in a shared folder, away from its install.
     candidates += sorted(local.glob("Comfy-Desktop/ComfyUI-Installs/*/ComfyUI/.venv/Scripts/python.exe"))

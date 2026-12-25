@@ -32,6 +32,192 @@ for(const site of TOKEN_SITES){
  $(site+"-token-test").onclick=async()=>{tokenStatus(site,"Testing…");try{const x=await apiRequest("/api/settings/"+site+"/test","POST");tokenStatus(site,x.note);}catch(e){tokenStatus(site,e.message);}};
 }
 
+let installedWorkflows=[];
+let extJobs=[];
+function workflowAgentFor(result){
+ if(result&&result.device)return result.device.replace(/:comfyui$/,"");
+ return browseAgent();
+}
+async function pollExtensionJobs(){
+ try{
+  const data=await apiRequest("/api/extensions/jobs");
+  extJobs=data.jobs||[];
+  const sel=$("workflow-installed");
+  if(sel&&sel.value){
+   const current=installedWorkflows.find(w=>w.device+"::"+w.path===sel.value);
+   if(current)renderWorkflowAudit(current);
+  }
+  if(extJobs.some(j=>j.state==="queued"||j.state==="running"))setTimeout(pollExtensionJobs,3000);
+ }catch(_){}
+}
+async function loadDependencyCandidates(dep,box,btn,targetAgent){
+ const agent=targetAgent||browseAgent()||"";
+ if(btn){btn.disabled=true;btn.textContent="Searching…";}
+ box.replaceChildren(text("p","Searching Civitai & Hugging Face…","muted"));
+ box.hidden=false;
+ try{
+  const params=new URLSearchParams({name:dep.name,kind:dep.kind||"",url:dep.url||"",agent});
+  const data=await apiRequest("/api/workflows/candidates?"+params);
+  box.replaceChildren();
+  const candidates=data.candidates||[];
+  if(!candidates.length){
+   box.append(text("p","No matching downloads found automatically — try Search in Browse.","muted"));
+   return;
+  }
+  for(const c of candidates){
+   const item=text("div","","workflow-candidate");
+   const info=text("div","","workflow-candidate-info");
+   const title=(c.provider==="civitai"&&c.model_name?c.model_name+" · ":c.repository?c.repository+" / ":"")+c.name;
+   info.append(text("strong",(c.exact_name_match?"★ ":"")+title));
+   const meta=[providerName(c.provider),c.base_model,c.size_bytes?fmt(c.size_bytes):"",c.folder?"→ "+c.folder:"",c.exact_name_match?"Exact filename":""].filter(Boolean).join(" · ");
+   info.append(text("span",meta,"model-sub"));
+   if(c.fit)info.append(text("span",c.fit.note,"fit fit-"+c.fit.level));
+   item.append(info);
+   if(c.on_pc){
+    item.append(text("span","✓ On your PC","browse-status on-pc"));
+   }else{
+    const dlBtn=text("button","Download","primary");dlBtn.type="button";
+    const destAgent=agent||browseAgent();
+    if(!destAgent||readOnly){dlBtn.disabled=true;dlBtn.title=readOnly?"Read-only token":"No PC agent connected";}
+    dlBtn.onclick=async()=>{
+     dlBtn.disabled=true;dlBtn.textContent="Queuing…";
+     const req=c.provider==="civitai"?{provider:"civitai",model_id:c.model_id,version_id:c.version_id,file_id:c.file_id}:{provider:"huggingface",repository:c.repository,remote_path:c.remote_path,folder:c.folder||data.default_folder};
+     try{
+      const job=await apiRequest("/api/downloads/new","POST",{agent:destAgent,...req});
+      dlBtn.textContent=job.state==="done"?"✓ Downloaded":"Queued ("+job.state+")";
+      pollDownloads();$("download-tray").classList.remove("collapsed");
+     }catch(err){dlBtn.disabled=false;dlBtn.textContent="Retry";showNotice(err.message);}
+    };
+    item.append(dlBtn);
+   }
+   box.append(item);
+  }
+ }catch(e){
+  box.replaceChildren(text("p","Could not search downloads: "+e.message,"muted"));
+ }finally{
+  if(btn){btn.disabled=false;btn.textContent="Find downloads";}
+ }
+}
+function renderWorkflowAudit(result){
+ const target=$("workflow-results");
+ if(!result){target.replaceChildren();return;}
+ const targetAgent=workflowAgentFor(result);
+ const head=text("div","","workflow-results-head");
+ const label=(result.relative_path?result.relative_path+" · ":"")+result.total+" referenced model files · "+result.missing+" missing";
+ head.append(text("p",label,"model-sub"));
+ const missingLoaders=[];
+ if(result.missing>0){
+  const findAll=text("button","Find downloads for all missing","primary");findAll.type="button";
+  findAll.onclick=async()=>{findAll.disabled=true;for(const fn of missingLoaders)await fn();findAll.disabled=false;};
+  head.append(findAll);
+ }
+ target.replaceChildren(head);
+ for(const dep of result.dependencies){
+  const row=text("div","","workflow-dependency");
+  const depHead=text("div","","workflow-dep-head");
+  const depInfo=text("div");
+  depInfo.append(text("strong",(dep.status==="installed"?"✓ ":dep.status==="possible_match"?"? ":"✕ ")+dep.name));
+  depInfo.append(text("span"," · "+dep.status.replace("_"," ")+" · "+(dep.nodes||[]).join(", "),"model-sub"));
+  depHead.append(depInfo);
+  const candidatesBox=text("div","","workflow-candidates");candidatesBox.hidden=true;
+  if(dep.status==="missing"){
+   const actions=text("div","","workflow-dep-actions");
+   const findDl=text("button","Find downloads","repo-action");findDl.type="button";
+   const trigger=()=>loadDependencyCandidates(dep,candidatesBox,findDl,targetAgent);
+   findDl.onclick=trigger;
+   missingLoaders.push(trigger);
+   const find=text("button","Search in Browse","repo-action");find.type="button";
+   find.onclick=()=>{if(["llamacpp","ollama"].includes($("browse-provider").value)){$("browse-provider").value="civitai";syncBrowseFilters();}$("browse-q").value=dep.name.replace(/\.[^.]+$/,"").replace(/[_-]+/g," ");$("browse-go").click();};
+   actions.append(findDl,find);
+   depHead.append(actions);
+  }
+  row.append(depHead,candidatesBox);
+  target.append(row);
+ }
+ if(result.note)target.append(text("p",result.note,"muted"));
+ const missingExts=result.missing_extensions||[];
+ const unrecognized=result.unrecognized_nodes||[];
+ if(missingExts.length||unrecognized.length){
+  const extSection=text("div","","workflow-extensions");
+  extSection.append(text("h4","Missing nodes & extensions ("+missingExts.length+" pack"+(missingExts.length===1?"":"s")+")"));
+  for(const ext of missingExts){
+   const row=text("div","","workflow-candidate");
+   const info=text("div","","workflow-candidate-info");
+   info.append(text("strong",ext.title||ext.pack_name));
+   info.append(text("span","Provides: "+ext.nodes.join(", "),"model-sub"));
+   const link=document.createElement("a");link.href=ext.repo_url;link.target="_blank";link.rel="noopener noreferrer";
+   link.textContent=ext.repo_url;link.className="model-sub";
+   info.append(link);
+   row.append(info);
+   const job=extJobs.find(j=>j.agent===targetAgent&&j.repo_url.toLowerCase()===ext.repo_url.toLowerCase());
+   if(job&&(job.state==="queued"||job.state==="running"||job.state==="done")){
+    row.append(text("span",job.state==="done"?(job.note||"✓ Installed — restart ComfyUI"):job.state==="running"?"Installing…":"Queued…","browse-status"+(job.state==="done"?" on-pc":"")));
+   }else{
+    const btn=text("button",job&&job.state==="failed"?"Retry install":"Install extension","primary");btn.type="button";
+    if(!targetAgent||readOnly){btn.disabled=true;btn.title=readOnly?"Read-only token":"No PC agent connected";}
+    btn.onclick=async()=>{
+     if(!confirm("Install "+ext.title+" onto "+targetAgent+"?\n\nRepository: "+ext.repo_url+"\n\nThis clones the GitHub repository into ComfyUI/custom_nodes and installs its requirements.txt using ComfyUI's Python."))return;
+     btn.disabled=true;btn.textContent="Queuing…";
+     try{
+      await apiRequest("/api/extensions/install","POST",{agent:targetAgent,repo_url:ext.repo_url,pack_name:ext.pack_name});
+      await pollExtensionJobs();
+     }catch(err){btn.disabled=false;btn.textContent="Retry install";showNotice(err.message);}
+    };
+    row.append(btn);
+   }
+   extSection.append(row);
+  }
+  if(unrecognized.length){
+   extSection.append(text("p","Unrecognized nodes (not in ComfyUI or ComfyUI-Manager registry): "+unrecognized.join(", "),"muted"));
+  }
+  target.append(extSection);
+ }
+}
+function fillWorkflowSelect(){
+ const sel=$("workflow-installed");if(!sel)return;
+ const prev=sel.value;
+ sel.replaceChildren();
+ if(!installedWorkflows.length){
+  const opt=document.createElement("option");opt.value="";opt.textContent="No installed workflows found on connected PCs yet";
+  sel.append(opt);return;
+ }
+ const placeholder=document.createElement("option");placeholder.value="";placeholder.textContent="Select an installed workflow ("+installedWorkflows.length+")…";
+ sel.append(placeholder);
+ for(const wf of installedWorkflows){
+  const opt=document.createElement("option");
+  opt.value=wf.device+"::"+wf.path;
+  const pc=wf.device.replace(/:comfyui$/,"");
+  opt.textContent=wf.relative_path+" ("+pc+") — "+(wf.missing?wf.missing+" missing":"all "+wf.total+" installed");
+  sel.append(opt);
+ }
+ if(prev&&installedWorkflows.some(w=>w.device+"::"+w.path===prev))sel.value=prev;
+}
+async function loadWorkflows(){
+ try{
+  const [wfData,jobData]=await Promise.all([
+   apiRequest("/api/workflows"),
+   apiRequest("/api/extensions/jobs").catch(()=>({jobs:[]})),
+  ]);
+  installedWorkflows=wfData.workflows||[];
+  extJobs=jobData.jobs||[];
+  fillWorkflowSelect();
+  const sel=$("workflow-installed");
+  if(sel&&sel.value){
+   const current=installedWorkflows.find(w=>w.device+"::"+w.path===sel.value);
+   if(current)renderWorkflowAudit(current);
+  }
+ }catch(_){}
+}
+$("workflow-installed").addEventListener("change",()=>{
+ const val=$("workflow-installed").value;
+ const wf=installedWorkflows.find(w=>w.device+"::"+w.path===val);
+ renderWorkflowAudit(wf||null);
+});
+$("workflow-refresh").addEventListener("click",async()=>{
+ const btn=$("workflow-refresh");btn.disabled=true;
+ await loadWorkflows();
+ btn.disabled=false;
+});
 $("workflow-check").onclick=async()=>{
  const file=$("workflow-file").files[0],target=$("workflow-results");
  if(!file){target.textContent="Choose a workflow JSON first";return;}
@@ -40,19 +226,8 @@ $("workflow-check").onclick=async()=>{
  try{
   const workflow=JSON.parse(await file.text());
   const result=await apiRequest("/api/workflows/audit","POST",{workflow});
-  target.replaceChildren(text("p",result.total+" referenced model files · "+result.missing+" missing","model-sub"));
-  for(const dep of result.dependencies){
-   const row=text("div","","workflow-dependency");
-   row.append(text("strong",(dep.status==="installed"?"✓ ":dep.status==="possible_match"?"? ":"✕ ")+dep.name));
-   row.append(text("span"," · "+dep.status.replace("_"," ")+" · "+dep.nodes.join(", "),"model-sub"));
-   if(dep.status==="missing"){
-    const find=text("button","Find in Browse","repo-action");find.type="button";
-    find.onclick=()=>{if(["llamacpp","ollama"].includes($("browse-provider").value)){$("browse-provider").value="civitai";syncBrowseFilters();}$("browse-q").value=dep.name.replace(/\.[^.]+$/,"").replace(/[_-]+/g," ");$("browse-go").click();};
-    row.append(find);
-   }
-   target.append(row);
-  }
-  target.append(text("p",result.note,"muted"));
+  if($("workflow-installed"))$("workflow-installed").value="";
+  renderWorkflowAudit(result);
  }catch(e){target.replaceChildren(text("p","Could not analyze workflow: "+e.message,"muted"));}
  finally{button.disabled=false;}
 };
@@ -1458,7 +1633,7 @@ function filter(){
  fill($("library"),subset.slice(0,500),"No matching models.");
  if(subset.length>500)$("library").append(text("p","Showing first 500 results. Narrow your filters to see more.","muted"));
 }
-async function refresh(){if(!token){openAuth();return;} $("refresh").disabled=true;try{const response=await fetch("/api/models",{headers:{"X-ModelHarbor-Token":token},cache:"no-store"});if(response.status===401||response.status===403){const agentOnly=response.status===403;token="";saveToken("");setStatus(false);showNotice(agentOnly?"That is the PC agents' token. Enter the dashboard token (MODELHARBOR_DASHBOARD_TOKEN).":"Token rejected. Enter your configured API token.");openAuth();return;}if(!response.ok)throw Error("Server returned HTTP "+response.status);const data=await response.json();if(!Array.isArray(data))throw Error("Unexpected inventory response");models=data;try{selectedMatches=await apiRequest("/api/selected-matches");}catch(_){selectedMatches=[];}try{const agentsResponse=await fetch("/api/agents",{headers:{"X-ModelHarbor-Token":token},cache:"no-store"});agents=agentsResponse.ok?await agentsResponse.json():[];}catch(_){agents=[];}try{readOnly=(await apiRequest("/api/session")).role==="viewer";}catch(_){readOnly=false;}setStatus(true);showNotice("");render();pollDownloads();loadConverts();}catch(err){setStatus(false);showNotice("Unable to load inventory: "+err.message);}finally{$("refresh").disabled=false;}}
+async function refresh(){if(!token){openAuth();return;} $("refresh").disabled=true;try{const response=await fetch("/api/models",{headers:{"X-ModelHarbor-Token":token},cache:"no-store"});if(response.status===401||response.status===403){const agentOnly=response.status===403;token="";saveToken("");setStatus(false);showNotice(agentOnly?"That is the PC agents' token. Enter the dashboard token (MODELHARBOR_DASHBOARD_TOKEN).":"Token rejected. Enter your configured API token.");openAuth();return;}if(!response.ok)throw Error("Server returned HTTP "+response.status);const data=await response.json();if(!Array.isArray(data))throw Error("Unexpected inventory response");models=data;try{selectedMatches=await apiRequest("/api/selected-matches");}catch(_){selectedMatches=[];}try{const agentsResponse=await fetch("/api/agents",{headers:{"X-ModelHarbor-Token":token},cache:"no-store"});agents=agentsResponse.ok?await agentsResponse.json():[];}catch(_){agents=[];}try{readOnly=(await apiRequest("/api/session")).role==="viewer";}catch(_){readOnly=false;}setStatus(true);showNotice("");render();pollDownloads();loadConverts();loadWorkflows();}catch(err){setStatus(false);showNotice("Unable to load inventory: "+err.message);}finally{$("refresh").disabled=false;}}
 document.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>switchView(b.dataset.view)));
 window.addEventListener("hashchange",()=>{const v=location.hash.slice(1)||"overview";if(VIEWS.includes(v)&&v!==view)switchView(v);});
 if(VIEWS.includes(location.hash.slice(1)))switchView(location.hash.slice(1));
