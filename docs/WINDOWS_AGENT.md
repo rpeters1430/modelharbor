@@ -13,7 +13,7 @@ The agent reads file metadata from configured ComfyUI model directories and call
 6. Open a **new PowerShell session** and test: `python agent/modelharbor_agent.py --once --dry-run`, then `python agent/modelharbor_agent.py --once`.
 7. To schedule at logon and periodically, run `powershell -ExecutionPolicy Bypass -File agent/install-task.ps1` from the repository root. Check Task Scheduler history and run the task manually once.
 
-The Windows scheduled task uses your user account. It does not require administrator privileges. When the PC is off, heartbeats stop and the dashboard will eventually show it as offline.
+The Windows scheduled task uses your user account. It runs hidden, without a console window (`pythonw.exe`). It does not require administrator privileges. When the PC is off, heartbeats stop and the dashboard will eventually show it as offline.
 
 ## Status and "Scan now"
 

@@ -7,6 +7,9 @@ $Config = Join-Path $env:APPDATA "ModelHarbor\agent.json"
 if (-not (Test-Path $Config)) { throw "Create $Config from agent/config.example.json first." }
 if (-not $env:MODELHARBOR_AGENT_TOKEN) { throw "Set MODELHARBOR_AGENT_TOKEN as a persistent user environment variable first." }
 $Python = (Get-Command python -ErrorAction Stop).Source
+# pythonw.exe is the same Python without a console window, so the tasks run hidden.
+$Pythonw = Join-Path (Split-Path -Parent $Python) "pythonw.exe"
+if (Test-Path $Pythonw) { $Python = $Pythonw }
 # Task Scheduler doesn't inherit this PowerShell session's environment.
 # The token must be persisted in the user environment (not in task arguments).
 $Persisted = [Environment]::GetEnvironmentVariable("MODELHARBOR_AGENT_TOKEN","User")
